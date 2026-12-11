@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
 
     steps:
       - name: 检出源码
@@ -24,85 +27,42 @@ jobs:
           install: mingw-w64-i686-gcc
 
       - name: 拉取 MinHook 源码
-        shell: pwsh
         run: git clone --depth 1 https://github.com/TsudaKageyu/minhook.git minhook
 
       - name: 编译 EXE 与 DLL
-        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PATH = "C:\msys64\mingw32\bin;$env:PATH"
-          New-Item -ItemType Directory -Force out, obj | Out-Null
-          $defs = @("-O2","-Wall","-include","wchar.h","-DWIN32","-DNDEBUG","-DSTRICT","-DUNICODE","-D_UNICODE")
+          set -eux
+          mkdir -p obj objd out
 
-          # EXE
-          $csrc = @("main.c","notice.c","messager.c","config.c","injector.c","spy_data.c","preview_window.c","img_loader.c","stbi_imp.c","stbir_imp.c")
-          foreach ($f in $csrc) {
-            gcc -c "NoMoreMonitor/$f" -o ("obj/" + ($f -replace '\.c$','.o')) @defs
-            if ($LASTEXITCODE -ne 0) { throw "compile failed: $f" }
-          }
-          $cppsrc = @("analysis.cpp","osd_render.cpp","config_panel.cpp")
-          foreach ($f in $cppsrc) {
-            g++ -c "NoMoreMonitor/$f" -o ("obj/" + ($f -replace '\.cpp$','.o')) -std=gnu++20 @defs
-            if ($LASTEXITCODE -ne 0) { throw "compile failed: $f" }
-          }
+          CFLAGS="-O2 -Wall -include wchar.h -DWIN32 -DNDEBUG -DSTRICT -DUNICODE -D_UNICODE"
+          DFLAGS="$CFLAGS -D_WINDOWS -D_USRDLL -DNOMOREMONITORDLL_EXPORTS"
 
-          # 资源（图标 + requireAdministrator 清单）
-          Copy-Item "NoMoreMonitor/logo.ico" "out/logo.ico"
-          @'
-          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-            <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-              <security>
-                <requestedPrivileges>
-                  <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
-                </requestedPrivileges>
-              </security>
-            </trustInfo>
-            <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
-              <application>
-                <supportedOS Id="{8e0f7a12-bfb3-4fe0-b9c6-c89f830f0c39}"/>
-              </application>
-            </compatibility>
-          </assembly>
-          '@ | Set-Content -Path "out/app.manifest" -Encoding UTF8
-          @'
-          #include "resource.h"
-          IDI_ICON1               ICON                    "logo.ico"
-          1 24 "app.manifest"
-          '@ | Set-Content -Path "out/app.rc" -Encoding UTF8
-          windres -O coff -i "out/app.rc" -o "obj/app_res.o" --include-dir=NoMoreMonitor
-          if ($LASTEXITCODE -ne 0) { throw "windres failed" }
+          for f in main.c notice.c messager.c config.c injector.c spy_data.c preview_window.c img_loader.c stbi_imp.c stbir_imp.c; do
+            gcc -c "NoMoreMonitor/$f" -o "obj/${f%.c}.o" $CFLAGS
+          done
+          for f in analysis.cpp osd_render.cpp config_panel.cpp; do
+            g++ -std=gnu++20 -c "NoMoreMonitor/$f" -o "obj/${f%.cpp}.o" $CFLAGS
+          done
 
-          $exe_objs = Get-ChildItem obj/*.o | ForEach-Object { $_.FullName }
-          g++ $exe_objs -o out/NoMoreMonitor.exe -mconsole -static -s `
+          windres -O coff -i NoMoreMonitor/NoMoreMonitor.rc -o obj/app_res.o --include-dir=NoMoreMonitor
+
+          g++ obj/*.o -o out/NoMoreMonitor.exe -mconsole -static -s \
             -lgdiplus -lcomdlg32 -lcomctl32 -lole32 -luuid -lpsapi -lshell32 -lgdi32 -luser32
-          if ($LASTEXITCODE -ne 0) { throw "link exe failed" }
 
-          # DLL
-          $ddefs = @("-O2","-Wall","-include","wchar.h","-DWIN32","-DNDEBUG","-DSTRICT","-D_WINDOWS","-D_USRDLL","-DNOMOREMONITORDLL_EXPORTS","-DUNICODE","-D_UNICODE")
-          $dsrc = @("NoMoreMonitor_Dll/dllmain.c","NoMoreMonitor_Dll/hook.c","NoMoreMonitor_Dll/messager.c","NoMoreMonitor/config.c")
-          $i = 0
-          foreach ($f in $dsrc) {
-            gcc -c $f -o ("obj/d$i.o") @ddefs
-            if ($LASTEXITCODE -ne 0) { throw "compile failed: $f" }
-            $i++
-          }
-          $mhsrc = @("buffer.c","hook.c","trampoline.c","hde/hde32.c")
-          $j = 0
-          foreach ($f in $mhsrc) {
-            gcc -c "minhook/src/$f" -o ("obj/mh$j.o") -O2 -Wall -Iminhook/include -Iminhook/src -DUNICODE -D_UNICODE
-            if ($LASTEXITCODE -ne 0) { throw "compile failed: minhook $f" }
-            $j++
-          }
+          i=0
+          for f in NoMoreMonitor_Dll/dllmain.c NoMoreMonitor_Dll/hook.c NoMoreMonitor_Dll/messager.c NoMoreMonitor/config.c; do
+            gcc -c "$f" -o "objd/d$i.o" $DFLAGS
+            i=$((i+1))
+          done
+          j=0
+          for f in buffer.c hook.c trampoline.c hde/hde32.c; do
+            gcc -c "minhook/src/$f" -o "objd/mh$j.o" -O2 -Wall -Iminhook/include -Iminhook/src -DUNICODE -D_UNICODE
+            j=$((j+1))
+          done
 
-          $dll_objs = @(Get-ChildItem obj/d*.o | ForEach-Object { $_.FullName }) + @(Get-ChildItem obj/mh*.o | ForEach-Object { $_.FullName })
-          gcc $dll_objs -o out/NoMoreMonitor_Dll.dll -shared -static -s
-          if ($LASTEXITCODE -ne 0) { throw "link dll failed" }
+          gcc objd/*.o -o out/NoMoreMonitor_Dll.dll -shared -static -s
 
-          Get-ChildItem out/NoMoreMonitor.exe, out/NoMoreMonitor_Dll.dll | ForEach-Object {
-            "{0}  {1:N0} bytes" -f $_.Name, $_.Length
-          }
+          ls -l out/NoMoreMonitor.exe out/NoMoreMonitor_Dll.dll
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
