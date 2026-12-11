@@ -24,6 +24,8 @@ typedef struct AppConfig {
     bool     image_replace;      /* true: 图片替代文字; false: 图片叠加在文字下 */
     int      image_scale;        /* 图片显示缩放百分比，100=适配屏幕 */
     bool     advanced_mode;      /* 配置面板是否打开专业模式 */
+    bool     auto_start;         /* 开机自启（写入当前用户 Run 启动项），默认开启 */
+    int      ui_mode;            /* 提示模式：-1=尚未选择(首次启动询问), 0=仅通知, 1=巨幅文本+通知 */
     wchar_t  data_dir[MAX_PATH]; /* spy 数据目录，空串=与程序同目录 */
 
     /* ---- OSD 文字 ---- */
@@ -53,12 +55,12 @@ typedef struct AppConfig {
     wchar_t  stop_title[64];
     wchar_t  stop_body[256];
     wchar_t  tray_tip[128];
-    wchar_t  toast_sound[MAX_PATH]; /* Toast 提示音路径，空串=系统默认 */
 
     /* ---- Toast 外观 ---- */
-    COLORREF toast_bg_color;        /* Toast 背景色 */
-    COLORREF toast_accent_color;    /* 左侧竖线（强调色） */
-    wchar_t  toast_image[MAX_PATH]; /* Toast 左侧小图，空串=不显示 */
+    int      toast_duration_ms;  /* Toast 弹窗持续时间(毫秒)，默认 5000 */
+    COLORREF toast_bg_color;        /* Toast 背景色（默认淡黄） */
+    COLORREF toast_accent_color;    /* Toast 边框颜色（默认金色） */
+    wchar_t  toast_image[MAX_PATH]; /* Toast 左侧小图，空串=默认警告图标 */
 
     /* ---- 图片路径(空串表示不显示) ---- */
     wchar_t  start_image[MAX_PATH];
@@ -103,6 +105,12 @@ bool config_save(const AppConfig* c, HMODULE mod);
 
 /* 立即把 g_config 中的控制台设置应用到当前控制台窗口（标题/颜色/显隐） */
 void config_apply_console(void);
+
+/* 开机自启：enable=true 写入当前用户 Run 启动项（EXE 绝对路径），false 删除该项 */
+bool config_apply_autostart(bool enable);
+
+/* 查询当前用户 Run 启动项中是否已存在本程序的自启项 */
+bool config_autostart_enabled(void);
 
 /* 控制台编码：UTF-8 代码页 + CJK 字体，避免中文变 ??? */
 void con_init(void);

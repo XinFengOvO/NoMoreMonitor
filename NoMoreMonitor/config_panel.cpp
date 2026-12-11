@@ -1,7 +1,6 @@
 #include "config_panel.h"
 #include "img_loader.h"
 #include "preview_window.h"
-#include "toast_sound.h"
 #include "notice.h"
 #include <commdlg.h>
 #include <commctrl.h>
@@ -23,24 +22,11 @@ enum {
     IDC_CHK_ADVANCED = 2000,   /* 专业模式开关 */
 
     IDC_PAUSE,
+    IDC_CHK_AUTO_START,
     IDC_CHK_SHOW_IMAGE,
-    IDC_CHK_REPLACE,
     IDC_DATA_DIR,
     IDC_DATA_DIR_BROWSE,
 
-    IDC_START_TEXT,
-    IDC_WATCHING_TEXT,
-    IDC_STOP_TEXT,
-    IDC_COUNTDOWN_TEXT,
-    IDC_FONT_SIZE,
-    IDC_FONT_SIZE_LBL,
-    IDC_LETTER_SPACING,
-    IDC_LETTER_SPACING_LBL,
-
-    IDC_COLOR_START,
-    IDC_COLOR_WATCHING,
-    IDC_COLOR_STOP,
-    IDC_COLOR_LOG,
     IDC_COLOR_TOAST_BG,
     IDC_COLOR_TOAST_ACCENT,
 
@@ -51,10 +37,7 @@ enum {
     IDC_STOP_TITLE,
     IDC_STOP_BODY,
     IDC_TRAY_TIP,
-    IDC_TOAST_SOUND,
-    IDC_TOAST_SOUND_BROWSE,
-    IDC_BTN_SOUND_PREVIEW,
-    IDC_BTN_SOUND_STOP,
+    IDC_TOAST_DURATION,
     IDC_TOAST_IMAGE,
     IDC_TOAST_IMAGE_BROWSE,
 
@@ -87,6 +70,8 @@ enum {
     IDC_BTN_RESET = 2501,
     IDC_BTN_SAVE,
     IDC_BTN_CANCEL,
+    IDC_BTN_TEST_TOAST,
+    IDC_BTN_TEST_CAPTURE,
 };
 
 /* ---------- 布局常量 ---------- */
@@ -98,12 +83,14 @@ static const int GAP = 4;
 static const int CONTENT_W = 680;
 static const int PREVIEW_W = 500;
 static const int PREVIEW_H = 240;
+static const int FOOTER_H = 56;
 
 struct PanelData {
     AppConfig* target;      /* 指向 g_config */
     AppConfig  work;        /* 编辑副本 */
     HWND hPanel;
     HWND hContent;
+    HWND hViewport;
     HWND hPreview;
     WNDPROC oldPreviewProc;
     HINSTANCE hInst;
@@ -112,9 +99,9 @@ struct PanelData {
     int previewState;       /* 0 开始 1 监视中 2 结束 */
     bool advanced;          /* 专业模式 */
     wchar_t previewPath[MAX_PATH];
-    HBRUSH swatchBrush[6];
-    COLORREF swatchColor[6];
-    bool swatchColorSet[6];
+    HBRUSH swatchBrush[2];
+    COLORREF swatchColor[2];
+    bool swatchColorSet[2];
     HFONT hFont;
     bool hFontCreated;
 };
@@ -168,7 +155,8 @@ static HWND make_swatch(HWND parent, int id, int x, int y, HFONT font) {
 }
 
 static HWND make_group(HWND parent, const wchar_t* text, int x, int y, HFONT font) {
-    return make_ctl(parent, L"BUTTON", text, BS_GROUPBOX, x, y, CONTENT_W - 2 * LX, 24, -1, font);
+    make_ctl(parent, L"STATIC", L"", SS_ETCHEDHORZ, x, y, CONTENT_W - 2 * LX, 2, -1, font);
+    return make_ctl(parent, L"STATIC", text, SS_LEFT, x, y + 6, CONTENT_W - 2 * LX, 22, -1, font);
 }
 
 static HWND make_combo(HWND parent, int id, int x, int y, int w, HFONT font) {
@@ -179,10 +167,6 @@ static HWND make_combo(HWND parent, int id, int x, int y, int w, HFONT font) {
 /* ---------- 颜色映射 ---------- */
 static COLORREF get_color_by_id(const PanelData* pd, int id) {
     switch (id) {
-    case IDC_COLOR_START:    return pd->work.start_color;
-    case IDC_COLOR_WATCHING: return pd->work.watching_color;
-    case IDC_COLOR_STOP:     return pd->work.stop_color;
-    case IDC_COLOR_LOG:      return pd->work.log_color;
     case IDC_COLOR_TOAST_BG: return pd->work.toast_bg_color;
     case IDC_COLOR_TOAST_ACCENT: return pd->work.toast_accent_color;
     }
@@ -191,10 +175,6 @@ static COLORREF get_color_by_id(const PanelData* pd, int id) {
 
 static void set_color_by_id(PanelData* pd, int id, COLORREF c) {
     switch (id) {
-    case IDC_COLOR_START:    pd->work.start_color = c; break;
-    case IDC_COLOR_WATCHING: pd->work.watching_color = c; break;
-    case IDC_COLOR_STOP:     pd->work.stop_color = c; break;
-    case IDC_COLOR_LOG:      pd->work.log_color = c; break;
     case IDC_COLOR_TOAST_BG: pd->work.toast_bg_color = c; break;
     case IDC_COLOR_TOAST_ACCENT: pd->work.toast_accent_color = c; break;
     }
@@ -202,12 +182,8 @@ static void set_color_by_id(PanelData* pd, int id, COLORREF c) {
 
 static int swatch_index(int id) {
     switch (id) {
-    case IDC_COLOR_START:    return 0;
-    case IDC_COLOR_WATCHING: return 1;
-    case IDC_COLOR_STOP:     return 2;
-    case IDC_COLOR_LOG:      return 3;
-    case IDC_COLOR_TOAST_BG: return 4;
-    case IDC_COLOR_TOAST_ACCENT: return 5;
+    case IDC_COLOR_TOAST_BG: return 0;
+    case IDC_COLOR_TOAST_ACCENT: return 1;
     }
     return -1;
 }
@@ -315,31 +291,15 @@ static void write_controls(PanelData* pd) {
 
     swprintf_s(buf, L"%d", pd->work.pause_seconds);
     SetDlgItemTextW(c, IDC_PAUSE, buf);
-    SetDlgItemTextW(c, IDC_START_TEXT, pd->work.start_text);
-    SetDlgItemTextW(c, IDC_WATCHING_TEXT, pd->work.watching_text);
-    SetDlgItemTextW(c, IDC_STOP_TEXT, pd->work.stop_text);
-
-    /* 字号 / 字距滑块 */
-    SendDlgItemMessageW(c, IDC_FONT_SIZE, TBM_SETPOS, TRUE, pd->work.text_font_size);
-    {
-        wchar_t buf[32];
-        swprintf_s(buf, L"%d px", pd->work.text_font_size);
-        SetDlgItemTextW(c, IDC_FONT_SIZE_LBL, buf);
-    }
-    SendDlgItemMessageW(c, IDC_LETTER_SPACING, TBM_SETPOS, TRUE, pd->work.letter_spacing + 20);
-    {
-        wchar_t buf[32];
-        swprintf_s(buf, L"%d px", pd->work.letter_spacing);
-        SetDlgItemTextW(c, IDC_LETTER_SPACING_LBL, buf);
-    }
+    swprintf_s(buf, L"%d", pd->work.toast_duration_ms);
+    SetDlgItemTextW(c, IDC_TOAST_DURATION, buf);
+    SetDlgItemTextW(c, IDC_TOAST_IMAGE, pd->work.toast_image);
 
     SendDlgItemMessageW(c, IDC_CHK_ADVANCED, BM_SETCHECK, pd->advanced ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(c, IDC_CHK_AUTO_START, BM_SETCHECK, pd->work.auto_start ? BST_CHECKED : BST_UNCHECKED, 0);
 
     if (pd->advanced) {
-        SetDlgItemTextW(c, IDC_COUNTDOWN_TEXT, pd->work.countdown_text);
-
         SendDlgItemMessageW(c, IDC_CHK_SHOW_IMAGE, BM_SETCHECK, pd->work.show_image ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendDlgItemMessageW(c, IDC_CHK_REPLACE, BM_SETCHECK, pd->work.image_replace ? BST_CHECKED : BST_UNCHECKED, 0);
 
         SendDlgItemMessageW(c, IDC_IMAGE_SCALE, TBM_SETPOS, TRUE, pd->work.image_scale);
         {
@@ -357,8 +317,6 @@ static void write_controls(PanelData* pd) {
         SetDlgItemTextW(c, IDC_STOP_TITLE, pd->work.stop_title);
         SetDlgItemTextW(c, IDC_STOP_BODY, pd->work.stop_body);
         SetDlgItemTextW(c, IDC_TRAY_TIP, pd->work.tray_tip);
-        SetDlgItemTextW(c, IDC_TOAST_SOUND, pd->work.toast_sound);
-        SetDlgItemTextW(c, IDC_TOAST_IMAGE, pd->work.toast_image);
 
         SetDlgItemTextW(c, IDC_START_IMAGE, pd->work.start_image);
         SetDlgItemTextW(c, IDC_WATCHING_IMAGE, pd->work.watching_image);
@@ -391,22 +349,14 @@ static void read_controls(PanelData* pd) {
     pd->work.pause_seconds = GetDlgItemInt(c, IDC_PAUSE, &translated, TRUE);
     if (pd->work.pause_seconds < 1) pd->work.pause_seconds = 1;
 
-    GetDlgItemTextW(c, IDC_START_TEXT, pd->work.start_text, _countof(pd->work.start_text));
-    GetDlgItemTextW(c, IDC_WATCHING_TEXT, pd->work.watching_text, _countof(pd->work.watching_text));
-    GetDlgItemTextW(c, IDC_STOP_TEXT, pd->work.stop_text, _countof(pd->work.stop_text));
-
-    pd->work.text_font_size = (int)SendDlgItemMessageW(c, IDC_FONT_SIZE, TBM_GETPOS, 0, 0);
-    if (pd->work.text_font_size < 16) pd->work.text_font_size = 16;
-    if (pd->work.text_font_size > 240) pd->work.text_font_size = 240;
-    pd->work.letter_spacing = (int)SendDlgItemMessageW(c, IDC_LETTER_SPACING, TBM_GETPOS, 0, 0) - 20;
-    if (pd->work.letter_spacing < -20) pd->work.letter_spacing = -20;
-    if (pd->work.letter_spacing > 80) pd->work.letter_spacing = 80;
+    pd->work.auto_start = (SendDlgItemMessageW(c, IDC_CHK_AUTO_START, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    pd->work.toast_duration_ms = GetDlgItemInt(c, IDC_TOAST_DURATION, &translated, TRUE);
+    if (!translated || pd->work.toast_duration_ms < 500) pd->work.toast_duration_ms = 500;
+    if (pd->work.toast_duration_ms > 60000) pd->work.toast_duration_ms = 60000;
+    GetDlgItemTextW(c, IDC_TOAST_IMAGE, pd->work.toast_image, _countof(pd->work.toast_image));
 
     if (pd->advanced) {
-        GetDlgItemTextW(c, IDC_COUNTDOWN_TEXT, pd->work.countdown_text, _countof(pd->work.countdown_text));
-
         pd->work.show_image = (SendDlgItemMessageW(c, IDC_CHK_SHOW_IMAGE, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        pd->work.image_replace = (SendDlgItemMessageW(c, IDC_CHK_REPLACE, BM_GETCHECK, 0, 0) == BST_CHECKED);
         pd->work.image_scale = (int)SendDlgItemMessageW(c, IDC_IMAGE_SCALE, TBM_GETPOS, 0, 0);
         if (pd->work.image_scale < 10) pd->work.image_scale = 10;
         if (pd->work.image_scale > 400) pd->work.image_scale = 400;
@@ -420,8 +370,6 @@ static void read_controls(PanelData* pd) {
         GetDlgItemTextW(c, IDC_STOP_TITLE, pd->work.stop_title, _countof(pd->work.stop_title));
         GetDlgItemTextW(c, IDC_STOP_BODY, pd->work.stop_body, _countof(pd->work.stop_body));
         GetDlgItemTextW(c, IDC_TRAY_TIP, pd->work.tray_tip, _countof(pd->work.tray_tip));
-        GetDlgItemTextW(c, IDC_TOAST_SOUND, pd->work.toast_sound, _countof(pd->work.toast_sound));
-        GetDlgItemTextW(c, IDC_TOAST_IMAGE, pd->work.toast_image, _countof(pd->work.toast_image));
 
         GetDlgItemTextW(c, IDC_START_IMAGE, pd->work.start_image, _countof(pd->work.start_image));
         GetDlgItemTextW(c, IDC_WATCHING_IMAGE, pd->work.watching_image, _countof(pd->work.watching_image));
@@ -454,31 +402,6 @@ static void browse_image(HWND hwnd, PanelData* pd, int editId) {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) {
         SetDlgItemTextW(pd->hContent, editId, path);
-    }
-}
-
-static void browse_audio(HWND hwnd, PanelData* pd) {
-    wchar_t path[MAX_PATH] = { 0 };
-    OPENFILENAMEW ofn = { 0 };
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = L"音频文件\0*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.wma\0所有文件\0*.*\0\0";
-    ofn.lpstrFile = path;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) {
-        SetDlgItemTextW(pd->hContent, IDC_TOAST_SOUND, path);
-    }
-}
-
-static void preview_toast_sound(HWND hwnd, PanelData* pd) {
-    wchar_t path[MAX_PATH] = { 0 };
-    GetDlgItemTextW(pd->hContent, IDC_TOAST_SOUND, path, MAX_PATH);
-    if (!toast_sound_play(path)) {
-        MessageBoxW(hwnd,
-                    L"无法播放该音频。\n\n请确认文件存在且格式受支持（wav / mp3 / flac 等）。\n"
-                    L"留空则使用系统默认提示音。",
-                    L"试听提示音", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
     }
 }
 
@@ -543,7 +466,7 @@ static void browse_data_dir(HWND hwnd, PanelData* pd) {
 /* ---------- 滚动 ---------- */
 static void update_scroll(PanelData* pd) {
     RECT rc;
-    GetClientRect(pd->hPanel, &rc);
+    GetClientRect(pd->hViewport, &rc);
     int clientH = rc.bottom - rc.top;
 
     SCROLLINFO si = { 0 };
@@ -558,7 +481,7 @@ static void update_scroll(PanelData* pd) {
 
 static void do_scroll(PanelData* pd, int newY) {
     RECT rc;
-    GetClientRect(pd->hPanel, &rc);
+    GetClientRect(pd->hViewport, &rc);
     int clientH = rc.bottom - rc.top;
     int maxY = pd->contentHeight - clientH;
     if (maxY < 0) maxY = 0;
@@ -586,90 +509,54 @@ static int add_path_row(PanelData* pd, const wchar_t* label, int editId, int btn
 
 static void build_content(PanelData* pd) {
     if (pd->hContent) { DestroyWindow(pd->hContent); pd->hContent = NULL; pd->hPreview = NULL; }
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 2; i++) {
         if (pd->swatchBrush[i]) { DeleteObject(pd->swatchBrush[i]); pd->swatchBrush[i] = NULL; }
         pd->swatchColorSet[i] = false;
         pd->swatchColor[i] = RGB(0, 0, 0);
     }
 
-    pd->hContent = CreateWindowExW(0, CONTENT_CLASS, L"", WS_CHILD | WS_VISIBLE,
-                                   0, 0, CONTENT_W, 2000, pd->hPanel, NULL, pd->hInst, NULL);
+    pd->hContent = CreateWindowExW(WS_EX_CONTROLPARENT, CONTENT_CLASS, L"", WS_CHILD | WS_VISIBLE,
+                                   0, 0, CONTENT_W, 2000, pd->hViewport, NULL, pd->hInst, NULL);
 
     int y = 8;
 
-    /* 专业模式开关 */
-    make_check(pd->hContent, IDC_CHK_ADVANCED, L"专业模式（显示全部选项）", pd->advanced, LX, y, pd->hFont);
-    y += 28;
-
-    /* 通用 */
-    make_group(pd->hContent, L"通用", LX, y, pd->hFont);
+    make_group(pd->hContent, L"常用设置 · 通知", LX, y, pd->hFont);
     y += 30;
-    y = add_edit_row(pd, L"暂停秒数", IDC_PAUSE, L"5", y, ES_NUMBER);
-    y += 4;
-
-    /* OSD 文字 */
-    make_group(pd->hContent, L"OSD 文字", LX, y, pd->hFont);
+    y = add_edit_row(pd, L"停留时长（毫秒）", IDC_TOAST_DURATION, L"5000", y, ES_NUMBER);
+    make_hint(pd->hContent, L"范围 500～60000 毫秒，鼠标悬停暂停计时，点击关闭通知。", LX, y, pd->hFont);
+    y += 26;
+    make_label(pd->hContent, L"通知背景色", LX, y, pd->hFont);
+    make_swatch(pd->hContent, IDC_COLOR_TOAST_BG, LX + LABEL_W, y, pd->hFont);
+    make_label(pd->hContent, L"边框颜色", LX + LABEL_W + 80, y, pd->hFont);
+    make_swatch(pd->hContent, IDC_COLOR_TOAST_ACCENT, LX + LABEL_W + 230, y, pd->hFont);
+    y += ROW_H + GAP;
+    y = add_path_row(pd, L"通知图标", IDC_TOAST_IMAGE, IDC_TOAST_IMAGE_BROWSE, pd->work.toast_image, y);
+    make_hint(pd->hContent, L"图标留空使用默认警告图标。预览使用当前编辑的通知设置。", LX, y, pd->hFont);
+    y += 26;
+    make_button(pd->hContent, IDC_BTN_TEST_TOAST, L"预览通知", LX + LABEL_W, y, 120, pd->hFont);
+    make_button(pd->hContent, IDC_BTN_TEST_CAPTURE, L"防截屏对比", LX + LABEL_W + 130, y, 120, pd->hFont);
+    y += 26;
+    make_hint(pd->hContent, L"防截屏对比会同时弹出两张：截屏/录屏中只应留下“未开启防截屏”那张。", LX, y, pd->hFont);
     y += 30;
-    y = add_edit_row(pd, L"开始文字", IDC_START_TEXT, pd->work.start_text, y, 0);
-    y = add_edit_row(pd, L"监视中文字", IDC_WATCHING_TEXT, pd->work.watching_text, y, 0);
-    y = add_edit_row(pd, L"结束文字", IDC_STOP_TEXT, pd->work.stop_text, y, 0);
-    {
-        make_label(pd->hContent, L"字号", LX, y, pd->hFont);
-        HWND fs = make_ctl(pd->hContent, TRACKBAR_CLASSW, L"",
-                           WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
-                           LX + LABEL_W, y, 220, 28, IDC_FONT_SIZE, pd->hFont);
-        SendMessageW(fs, TBM_SETRANGE, TRUE, MAKELPARAM(16, 240));
-        SendMessageW(fs, TBM_SETTICFREQ, 32, 0);
-        SendMessageW(fs, TBM_SETPOS, TRUE, pd->work.text_font_size);
-        make_ctl(pd->hContent, L"STATIC", L"", 0, LX + LABEL_W + 232, y + 4, 80, 20, IDC_FONT_SIZE_LBL, pd->hFont);
-        y += ROW_H + GAP;
-    }
-    {
-        make_label(pd->hContent, L"字间距", LX, y, pd->hFont);
-        /* 滑块 0..100 映射到 -20..80 */
-        HWND ls = make_ctl(pd->hContent, TRACKBAR_CLASSW, L"",
-                           WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
-                           LX + LABEL_W, y, 220, 28, IDC_LETTER_SPACING, pd->hFont);
-        SendMessageW(ls, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-        SendMessageW(ls, TBM_SETTICFREQ, 10, 0);
-        SendMessageW(ls, TBM_SETPOS, TRUE, pd->work.letter_spacing + 20);
-        make_ctl(pd->hContent, L"STATIC", L"", 0, LX + LABEL_W + 232, y + 4, 80, 20, IDC_LETTER_SPACING_LBL, pd->hFont);
-        y += ROW_H + GAP;
-    }
-    y += 4;
 
-    /* OSD 颜色 */
-    make_group(pd->hContent, L"OSD 颜色", LX, y, pd->hFont);
+    make_group(pd->hContent, L"常用设置 · 启动与捕获", LX, y, pd->hFont);
     y += 30;
-    {
-        struct { int id; const wchar_t* lbl; } rows[] = {
-            { IDC_COLOR_START, L"开始颜色" },
-            { IDC_COLOR_WATCHING, L"监视中颜色" },
-            { IDC_COLOR_STOP, L"结束颜色" },
-            { IDC_COLOR_LOG, L"日志颜色" },
-        };
-        for (int i = 0; i < 4; i++) {
-            make_label(pd->hContent, rows[i].lbl, LX, y, pd->hFont);
-            make_swatch(pd->hContent, rows[i].id, LX + LABEL_W, y, pd->hFont);
-            y += ROW_H + GAP;
-        }
-    }
-    y += 4;
+    make_check(pd->hContent, IDC_CHK_AUTO_START, L"登录 Windows 后自动启动", pd->work.auto_start, LX, y, pd->hFont);
+    y += 26;
+    make_hint(pd->hContent, L"保存时更新当前用户启动项，程序移动位置后请重新保存。", LX, y, pd->hFont);
+    y += 26;
+    y = add_edit_row(pd, L"捕获前等待（秒）", IDC_PAUSE, L"5", y, ES_NUMBER);
+    y += 12;
+
+    make_check(pd->hContent, IDC_CHK_ADVANCED, L"专业模式（状态图片、通知内容、数据与控制台）", pd->advanced, LX, y, pd->hFont);
+    y += 32;
 
     if (pd->advanced) {
-        /* 倒计时文字 */
-        make_group(pd->hContent, L"倒计时", LX, y, pd->hFont);
-        y += 30;
-        y = add_edit_row(pd, L"倒计时文字", IDC_COUNTDOWN_TEXT, pd->work.countdown_text, y, 0);
-        y += 4;
-
         /* 图像 */
         make_group(pd->hContent, L"图像（三状态各一张，PNG/JPG 等）", LX, y, pd->hFont);
         y += 30;
         make_check(pd->hContent, IDC_CHK_SHOW_IMAGE, L"显示图像", pd->work.show_image, LX, y, pd->hFont);
         y += 26;
-        make_check(pd->hContent, IDC_CHK_REPLACE, L"图片替代文字（否则叠加）", pd->work.image_replace, LX, y, pd->hFont);
-        y += 28;
         {
             make_label(pd->hContent, L"显示缩放", LX, y, pd->hFont);
             HWND scale = make_ctl(pd->hContent, TRACKBAR_CLASSW, L"",
@@ -703,8 +590,8 @@ static void build_content(PanelData* pd) {
             y += PREVIEW_H + 8;
         }
 
-        /* 气泡通知 + 托盘 */
-        make_group(pd->hContent, L"气泡通知 + 托盘", LX, y, pd->hFont);
+        /* 桌面弹窗通知 */
+        make_group(pd->hContent, L"桌面弹窗通知（右上角置顶）", LX, y, pd->hFont);
         y += 30;
         y = add_edit_row(pd, L"开始标题", IDC_START_TITLE, pd->work.start_title, y, 0);
         y = add_edit_row(pd, L"开始正文", IDC_START_BODY, pd->work.start_body, y, 0);
@@ -713,30 +600,7 @@ static void build_content(PanelData* pd) {
         y = add_edit_row(pd, L"结束标题", IDC_STOP_TITLE, pd->work.stop_title, y, 0);
         y = add_edit_row(pd, L"结束正文", IDC_STOP_BODY, pd->work.stop_body, y, 0);
         y = add_edit_row(pd, L"托盘提示", IDC_TRAY_TIP, pd->work.tray_tip, y, 0);
-        /* Toast 外观 */
-        {
-            make_label(pd->hContent, L"Toast 背景色", LX, y, pd->hFont);
-            make_swatch(pd->hContent, IDC_COLOR_TOAST_BG, LX + LABEL_W, y, pd->hFont);
-            make_label(pd->hContent, L"竖线颜色", LX + LABEL_W + 80, y, pd->hFont);
-            make_swatch(pd->hContent, IDC_COLOR_TOAST_ACCENT, LX + LABEL_W + 160, y, pd->hFont);
-            y += ROW_H + GAP;
-        }
-        y = add_path_row(pd, L"Toast 图片", IDC_TOAST_IMAGE, IDC_TOAST_IMAGE_BROWSE, pd->work.toast_image, y);
-        make_hint(pd->hContent, L"Toast 图片显示在弹窗左侧（约 80×80），留空则不显示", LX, y, pd->hFont);
-        y += 26;
-        /* 提示音 */
-        {
-            make_label(pd->hContent, L"提示音", LX, y, pd->hFont);
-            make_edit(pd->hContent, IDC_TOAST_SOUND, pd->work.toast_sound, LX + LABEL_W, y, pd->hFont, 0);
-            make_button(pd->hContent, IDC_TOAST_SOUND_BROWSE, L"浏览...", LX + LABEL_W + EDIT_W + 8, y, 72, pd->hFont);
-            y += ROW_H + GAP;
-            make_button(pd->hContent, IDC_BTN_SOUND_PREVIEW, L"试听", LX + LABEL_W, y, 72, pd->hFont);
-            make_button(pd->hContent, IDC_BTN_SOUND_STOP, L"停止试听", LX + LABEL_W + 80, y, 88, pd->hFont);
-            make_ctl(pd->hContent, L"STATIC", L"留空 = 系统默认提示音；支持 wav / mp3 / flac 等常见格式",
-                     0, LX + LABEL_W + 180, y + 4, 420, 22, -1, pd->hFont);
-            y += 32;
-        }
-        y += 4;
+        y += 8;
 
         /* 数据目录 */
         make_group(pd->hContent, L"数据存储", LX, y, pd->hFont);
@@ -762,17 +626,7 @@ static void build_content(PanelData* pd) {
         y = add_edit_row(pd, L"停止日志", IDC_CONSOLE_SPY_STOP, pd->work.console_spy_stop, y, 0);
         y += 8;
     }
-    else {
-        /* 简单模式提示 */
-        make_hint(pd->hContent, L"提示：图片、气泡通知、数据目录、控制台文字等高级选项，请勾选上方「专业模式」后设置。", LX, y, pd->hFont);
-        y += 32;
-    }
-
-    /* 底部按钮 */
-    make_button(pd->hContent, IDC_BTN_RESET, L"恢复默认", LX, y, 100, pd->hFont);
-    make_button(pd->hContent, IDC_BTN_SAVE, L"保存", LX + 110, y, 90, pd->hFont);
-    make_button(pd->hContent, IDC_BTN_CANCEL, L"取消", LX + 210, y, 90, pd->hFont);
-    y += 40;
+    y += 12;
 
     pd->contentHeight = y;
     pd->scrollY = 0;
@@ -816,6 +670,15 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         if (!pd->hFont) pd->hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)pd);
 
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        pd->hViewport = CreateWindowExW(WS_EX_CONTROLPARENT, CONTENT_CLASS, L"",
+                                       WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                                       0, 0, rc.right, rc.bottom - FOOTER_H,
+                                       hwnd, NULL, pd->hInst, NULL);
+        make_button(hwnd, IDC_BTN_RESET, L"恢复默认", LX, rc.bottom - 42, 100, pd->hFont);
+        make_button(hwnd, IDC_BTN_SAVE, L"保存", rc.right - 212, rc.bottom - 42, 90, pd->hFont);
+        make_button(hwnd, IDC_BTN_CANCEL, L"取消", rc.right - 112, rc.bottom - 42, 90, pd->hFont);
         build_content(pd);
         write_controls(pd);
         return 0;
@@ -896,9 +759,6 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             case IDC_WATCHING_IMAGE_BROWSE: if (pd) { browse_image(hwnd, pd, IDC_WATCHING_IMAGE); pd->previewState = 1; refresh_preview(pd); } return 0;
             case IDC_STOP_IMAGE_BROWSE: if (pd) { browse_image(hwnd, pd, IDC_STOP_IMAGE); pd->previewState = 2; refresh_preview(pd); } return 0;
             case IDC_DATA_DIR_BROWSE: if (pd) { browse_data_dir(hwnd, pd); } return 0;
-            case IDC_TOAST_SOUND_BROWSE: if (pd) { browse_audio(hwnd, pd); } return 0;
-            case IDC_BTN_SOUND_PREVIEW: if (pd) { preview_toast_sound(hwnd, pd); } return 0;
-            case IDC_BTN_SOUND_STOP: toast_sound_stop(); return 0;
             case IDC_TOAST_IMAGE_BROWSE: if (pd) { browse_image(hwnd, pd, IDC_TOAST_IMAGE); } return 0;
 
             case IDC_BTN_PREVIEW:
@@ -918,6 +778,20 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 }
                 return 0;
 
+            case IDC_BTN_TEST_TOAST:
+                if (pd) {
+                    read_controls(pd);
+                    notice_preview_toast(&pd->work);
+                }
+                return 0;
+
+            case IDC_BTN_TEST_CAPTURE:
+                if (pd) {
+                    read_controls(pd);
+                    notice_preview_capture_test(&pd->work);
+                }
+                return 0;
+
             case IDC_BTN_SAVE:
                 if (pd) {
                     read_controls(pd);
@@ -926,10 +800,15 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                         *(pd->target) = pd->work;
                         /* 控制台颜色/标题/显隐立即生效，无需重启 */
                         config_apply_console();
+                        /* 同步开机自启启动项：勾选写入当前 EXE 路径，取消则删除 */
+                        bool auto_ok = config_apply_autostart(pd->work.auto_start);
                         /* 先弹保存提示，再刷新 OSD。
                            全屏置顶分层 OSD 会盖住普通 MessageBox，看起来像“透明空窗”。 */
                         SetForegroundWindow(hwnd);
-                        MessageBoxW(hwnd, L"设置已保存。", L"NoMoreMonitor",
+                        MessageBoxW(hwnd,
+                                    auto_ok ? L"设置已保存。" :
+                                    L"设置已保存，但开机自启写入失败（无法写入当前用户启动项）。",
+                                    L"NoMoreMonitor",
                                     MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
                         notice_refresh_osd();
                         DestroyWindow(hwnd);
@@ -948,7 +827,25 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
             case IDC_BTN_RESET:
                 if (pd) {
-                    config_defaults(&pd->work);
+                    AppConfig defaults;
+                    config_defaults(&defaults);
+                    /* 隐藏的文字配置始终沿用打开面板时的值。 */
+                    defaults.start_color = pd->target->start_color;
+                    defaults.watching_color = pd->target->watching_color;
+                    defaults.stop_color = pd->target->stop_color;
+                    defaults.log_color = pd->target->log_color;
+                    defaults.ui_mode = pd->target->ui_mode;
+                    defaults.image_replace = pd->target->image_replace;
+                    wcscpy_s(defaults.start_text, pd->target->start_text);
+                    wcscpy_s(defaults.watching_text, pd->target->watching_text);
+                    wcscpy_s(defaults.stop_text, pd->target->stop_text);
+                    wcscpy_s(defaults.countdown_text, pd->target->countdown_text);
+                    defaults.text_font_size = pd->target->text_font_size;
+                    defaults.letter_spacing = pd->target->letter_spacing;
+                    defaults.text_position = pd->target->text_position;
+                    defaults.text_offset_x = pd->target->text_offset_x;
+                    defaults.text_offset_y = pd->target->text_offset_y;
+                    pd->work = defaults;
                     write_controls(pd);
                 }
                 return 0;
@@ -966,28 +863,6 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             wchar_t buf[32];
             swprintf_s(buf, L"%d%%", pos);
             SetDlgItemTextW(pd->hContent, IDC_IMAGE_SCALE_LBL, buf);
-            return 0;
-        }
-        if (bar == GetDlgItem(pd->hContent, IDC_FONT_SIZE)) {
-            int pos = (int)SendDlgItemMessageW(pd->hContent, IDC_FONT_SIZE, TBM_GETPOS, 0, 0);
-            if (pos < 16) pos = 16;
-            if (pos > 240) pos = 240;
-            pd->work.text_font_size = pos;
-            wchar_t buf[32];
-            swprintf_s(buf, L"%d px", pos);
-            SetDlgItemTextW(pd->hContent, IDC_FONT_SIZE_LBL, buf);
-            notice_refresh_osd();
-            return 0;
-        }
-        if (bar == GetDlgItem(pd->hContent, IDC_LETTER_SPACING)) {
-            int pos = (int)SendDlgItemMessageW(pd->hContent, IDC_LETTER_SPACING, TBM_GETPOS, 0, 0) - 20;
-            if (pos < -20) pos = -20;
-            if (pos > 80) pos = 80;
-            pd->work.letter_spacing = pos;
-            wchar_t buf[32];
-            swprintf_s(buf, L"%d px", pos);
-            SetDlgItemTextW(pd->hContent, IDC_LETTER_SPACING_LBL, buf);
-            notice_refresh_osd();
             return 0;
         }
         break;
@@ -1022,9 +897,8 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
 
     case WM_DESTROY: {
-        toast_sound_stop();   /* 关面板时停掉可能还在放的试听 */
         if (pd) {
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 2; i++) {
                 if (pd->swatchBrush[i]) DeleteObject(pd->swatchBrush[i]);
             }
             if (pd->hFontCreated && pd->hFont) DeleteObject(pd->hFont);

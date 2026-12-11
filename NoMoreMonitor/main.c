@@ -8,7 +8,6 @@
 #include "resource.h"
 #include "config.h"
 #include "osd_render.h"
-#include "toast_sound.h"
 #include <tchar.h>
 #include <shlobj.h>
 
@@ -83,7 +82,6 @@ BOOL WINAPI console_ctrl_handler(DWORD signal) {
     case CTRL_LOGOFF_EVENT:
     case CTRL_SHUTDOWN_EVENT:
         notice_cleanup_tray();
-        toast_sound_stop();
         messager_uninit();
         osd_shutdown();
         return TRUE;
@@ -142,6 +140,8 @@ int main() {
             config_save(&g_config, NULL);
         }
     }
+    /* 开机自启：每次启动按配置同步当前用户 Run 启动项（程序被移动后路径自动刷新） */
+    config_apply_autostart(g_config.auto_start);
     /* 控制台：标题 + 显示/隐藏 + 颜色（集中到 config_apply_console） */
     config_apply_console();
     if (g_config.show_console) {
@@ -151,35 +151,45 @@ int main() {
     /* 诊断：确认当前进程是否真的以管理员（提权）运行 */
     con_printf(L"[*]Process elevated (admin): %s\n", process_is_elevated() ? L"YES" : L"NO");
 
-    int choice = MessageBoxW(NULL, L"是否以巨幅文本+通知的形式来提示（若选否则只以通知形式）", L"Lilith is all you need", MB_YESNO | MB_ICONQUESTION);
-    if (choice == IDYES) {
-        g_use_osd = true;
-        con_printf(L"[-]%s\n", g_config.console_mode_on);
+    /* 仅在未保存提示模式时询问。 */
+    if (g_config.ui_mode != 0 && g_config.ui_mode != 1) {
+        int choice = MessageBoxW(NULL,
+                                 L"是否以巨幅文本 + 通知的形式来提示？\n\n"
+                                 L"选择「否」将仅显示桌面弹窗。程序会记住此次选择。",
+                                 L"Lilith is all you need",
+                                 MB_YESNO | MB_ICONQUESTION);
+        g_config.ui_mode = (choice == IDYES) ? 1 : 0;
+        config_save(&g_config, NULL);
     }
-    else {
-        g_use_osd = false;
-        con_printf(L"[-]%s\n", g_config.console_mode_off);
-    }
+    g_use_osd = (g_config.ui_mode == 1);
+    con_printf(L"[-]%s\n", g_use_osd ? g_config.console_mode_on : g_config.console_mode_off);
     if (!messager_init()) { con_printf(L"[!]messager init failed\n"); goto MAIN_FAILED; }
     if (!notice_window_init()) { con_printf(L"[!]notice init failed\n"); messager_uninit(); goto MAIN_FAILED; }
     /* 模式选定后立刻弹一次桌面 Toast，两种模式都要能看见 */
-    send_balloon_notification(
+    send_toast_notification(
         g_config.tray_tip,
         g_use_osd ? L"巨幅文本 + 通知模式已就绪" : L"仅通知模式已就绪");
+    /* 默认隐蔽运行：选完模式即彻底关闭控制台（不再保留日志窗口与 conhost 进程） */
+    if (!g_config.show_console) FreeConsole();
     while (1) {
         con_printf(L"[-]%s\n", g_config.console_waiting);
         DWORD pid = 0;
         while ((pid = FindProcessByEnum(L"media_capture.exe")) == 0) {
-            MSG msg;
-            while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_QUIT) {
-                    con_printf(L"[!]Window closed before target process started.\n");
-                    goto EXIT_CLEANUP;
+            DWORD wait_start = GetTickCount();
+            for (;;) {
+                MSG msg;
+                while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+                    if (msg.message == WM_QUIT) {
+                        con_printf(L"[!]Window closed before target process started.\n");
+                        goto EXIT_CLEANUP;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessage(&msg);
                 }
-                TranslateMessage(&msg);
-                DispatchMessage(&msg);
+                DWORD elapsed = GetTickCount() - wait_start;
+                if (elapsed >= 50) break;
+                MsgWaitForMultipleObjects(0, NULL, FALSE, 50 - elapsed, QS_ALLINPUT);
             }
-            Sleep(50);
         }
 
         con_printf(L"[*]%s\n", g_config.console_target_appeared);
@@ -248,16 +258,15 @@ int main() {
 
 EXIT_CLEANUP:
     con_printf(L"[*]%s\n", g_config.console_mission_completed);
-    toast_sound_stop();
     messager_uninit();
     osd_shutdown();
-    system("pause");
+    /* 无控制台时不能 pause（隐藏模式静默退出，避免挂死/闪窗） */
+    if (g_config.show_console) system("pause");
     return 0;
 
 MAIN_FAILED:
-    toast_sound_stop();
     messager_uninit();
     osd_shutdown();
-    system("pause");
+    if (g_config.show_console) system("pause");
     return -1;
 }

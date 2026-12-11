@@ -3,13 +3,9 @@
 #include "config.h"
 #include "osd_render.h"
 #include "config_panel.h"
-#include "position_panel.h"
 #include "analysis.h"
-#include "toast_sound.h"
-#include "img_loader.h"
 #include <shlobj.h>
 #include "resource.h"
-#pragma comment(lib, "msimg32.lib")
 
 const wchar_t* notice_window_name = L"Lilith is all you need!";
 const wchar_t* notice_class_name = L"YDS & Lilith";
@@ -26,188 +22,294 @@ wchar_t g_log_text[1024] = { 0 };
 static float g_text_alpha = 1.0f;
 static bool  g_fading = false;
 
-/* ---- 桌面 Toast 弹窗（不依赖系统通知中心，保证可见） ---- */
-#define TOAST_CLASS_NAME L"NoMoreMonitor.Toast"
-#define TOAST_TIMER_ID   3
-#define TOAST_SHOW_MS    5000
-#define TOAST_W          360
-#define TOAST_H          110
-#define TOAST_IMG_SIZE   80
+/* ---- 桌面 Toast 弹窗（右上角贴边置顶：弹性入场、向右淡出、悬停暂停、无提示音） ---- */
+#define TOAST_CLASS_NAME  L"NoMoreMonitor.Toast"
+#define TOAST_TIMER_LIFE  3      /* 停留计时（时长 = g_config.toast_duration_ms） */
+#define TOAST_TIMER_SLIDE 4      /* 弹性弹出动画 */
+#define TOAST_TIMER_OUT   5      /* 向右淡出动画 */
+#define TOAST_SLIDE_MS    420    /* 弹出动画时长(ms) */
+#define TOAST_OUT_MS      300    /* 收回动画时长(ms) */
+#define TOAST_ANIM_TICK   12     /* 动画刷新间隔(ms)，真实位移由 GetTickCount 精确驱动 */
 
-static HWND g_toast_hwnd = NULL;
-static wchar_t g_toast_title[128] = { 0 };
-static wchar_t g_toast_body[256] = { 0 };
+#define TOAST_TIMER_MOVE  6
+#define TOAST_MOVE_MS     180
 
-/* Toast 小图缓存（预乘 BGRA） */
-static wchar_t g_toast_img_path[MAX_PATH] = { 0 };
-static unsigned char* g_toast_img_bgra = NULL;
-static int g_toast_img_w = 0;
-static int g_toast_img_h = 0;
+/* 防截屏：WDA_EXCLUDEFROMCAPTURE 需 Win10 2004+，旧系统回退 WDA_MONITOR */
+#ifndef WDA_NONE
+#define WDA_NONE               0x00000000
+#endif
+#ifndef WDA_MONITOR
+#define WDA_MONITOR            0x00000001
+#endif
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
 
-static void toast_img_clear(void) {
-    if (g_toast_img_bgra) { free(g_toast_img_bgra); g_toast_img_bgra = NULL; }
-    g_toast_img_path[0] = L'\0';
-    g_toast_img_w = 0;
-    g_toast_img_h = 0;
+typedef struct Toast {
+    HWND hwnd;
+    ToastCard* card;
+    int final_x;
+    int top_y;
+    int off_x;
+    int start_x;
+    int x;
+    int y;
+    int start_y;
+    int target_y;
+    DWORD anim_t0;
+    DWORD move_t0;
+    unsigned char start_alpha;
+    unsigned char alpha;
+    int state;                  /* 0 隐藏 1 弹出中 2 停留 3 收回中 */
+    bool moving;
+    bool hover;
+    bool close_hover;
+    bool protect_capture;       /* 是否排除在截屏/录屏之外 */
+    ULONGLONG life_t0;
+    ULONGLONG life_remain;
+    ULONGLONG life_total;
+    ULONGLONG sequence;
+} Toast;
+
+static Toast s_toasts[2] = { 0 };
+static ULONGLONG s_toast_sequence = 0;
+
+static ULONGLONG toast_remaining(const Toast* toast) {
+    if (toast->state != 2 || toast->hover) return toast->life_remain;
+    ULONGLONG elapsed = GetTickCount64() - toast->life_t0;
+    return elapsed < toast->life_remain ? toast->life_remain - elapsed : 0;
 }
 
-static void toast_img_draw(HDC hdc, const wchar_t* path, int x, int y, int dw, int dh) {
-    if (!path || path[0] == L'\0') return;
+static void toast_kill_timers(Toast* toast) {
+    if (!toast->hwnd) return;
+    KillTimer(toast->hwnd, TOAST_TIMER_LIFE);
+    KillTimer(toast->hwnd, TOAST_TIMER_SLIDE);
+    KillTimer(toast->hwnd, TOAST_TIMER_OUT);
+    KillTimer(toast->hwnd, TOAST_TIMER_MOVE);
+}
 
-    if (wcscmp(g_toast_img_path, path) != 0 || !g_toast_img_bgra) {
-        toast_img_clear();
-        int iw = 0, ih = 0;
-        unsigned char* px = img_load_file(path, &iw, &ih);
-        if (!px || iw <= 0 || ih <= 0) { img_free(px); return; }
+static void toast_present_frame(Toast* toast, int x, unsigned char alpha, bool close_hover) {
+    toast->x = x;
+    toast->alpha = alpha;
+    toast->close_hover = close_hover;
+    float remaining = toast->life_total ? (float)((double)toast_remaining(toast) / toast->life_total) : 0.0f;
+    toast_present(toast->card, toast->hwnd, x, toast->y, alpha, close_hover, remaining);
+}
 
-        unsigned char* scaled = img_scale_rgba(px, &iw, &ih, dw, dh);
-        if (scaled == px) { dw = iw; dh = ih; }
+static void toast_hide(Toast* toast) {
+    toast_kill_timers(toast);
+    toast->state = 0;
+    toast->moving = false;
+    toast->hover = false;
+    toast->close_hover = false;
+    if (toast->hwnd) {
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_CANCEL | TME_LEAVE, toast->hwnd, 0 };
+        TrackMouseEvent(&tme);
+        ShowWindow(toast->hwnd, SW_HIDE);
+    }
+    toast_release_card(toast->card);
+    toast->card = NULL;
+}
 
-        unsigned char* bgra = (unsigned char*)malloc((size_t)dw * dh * 4);
-        if (!bgra) { img_free(scaled); return; }
-        for (int i = 0; i < dw * dh; i++) {
-            int a = scaled[i * 4 + 3];
-            bgra[i * 4 + 0] = (BYTE)(scaled[i * 4 + 2] * a / 255);
-            bgra[i * 4 + 1] = (BYTE)(scaled[i * 4 + 1] * a / 255);
-            bgra[i * 4 + 2] = (BYTE)(scaled[i * 4 + 0] * a / 255);
-            bgra[i * 4 + 3] = (BYTE)a;
+/* 按通知序号排列，纵向移动不改变横向动画和剩余时长。 */
+static void toast_reflow(void) {
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        Toast* toast = &s_toasts[i];
+        if (toast->state == 0) continue;
+        int rank = 0;
+        for (int j = 0; j < (int)_countof(s_toasts); ++j) {
+            if (s_toasts[j].state != 0 && s_toasts[j].sequence > toast->sequence) ++rank;
         }
-        img_free(scaled);
-
-        wcsncpy_s(g_toast_img_path, _countof(g_toast_img_path), path, _TRUNCATE);
-        g_toast_img_bgra = bgra;
-        g_toast_img_w = dw;
-        g_toast_img_h = dh;
+        int target_y = toast->top_y + rank * (TOAST_H + 12);
+        if (toast->target_y == target_y) continue;
+        toast->start_y = toast->y;
+        toast->target_y = target_y;
+        toast->move_t0 = GetTickCount();
+        toast->moving = toast->y != target_y;
+        if (toast->moving) SetTimer(toast->hwnd, TOAST_TIMER_MOVE, TOAST_ANIM_TICK, NULL);
+        else KillTimer(toast->hwnd, TOAST_TIMER_MOVE);
     }
-
-    BITMAPINFO bmi;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = g_toast_img_w;
-    bmi.bmiHeader.biHeight = -g_toast_img_h; /* top-down */
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    HDC mem = CreateCompatibleDC(hdc);
-    void* bits = NULL;
-    HBITMAP dib = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!dib || !bits) {
-        if (dib) DeleteObject(dib);
-        DeleteDC(mem);
-        return;
-    }
-    memcpy(bits, g_toast_img_bgra, (size_t)g_toast_img_w * g_toast_img_h * 4);
-    HGDIOBJ old = SelectObject(mem, dib);
-
-    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    AlphaBlend(hdc, x, y, dw, dh, mem, 0, 0, g_toast_img_w, g_toast_img_h, bf);
-
-    SelectObject(mem, old);
-    DeleteObject(dib);
-    DeleteDC(mem);
 }
 
-static void toast_hide(void) {
-    if (!g_toast_hwnd) return;
-    KillTimer(g_toast_hwnd, TOAST_TIMER_ID);
-    ShowWindow(g_toast_hwnd, SW_HIDE);
+static void toast_cleanup(void) {
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        Toast* toast = &s_toasts[i];
+        toast_hide(toast);
+        if (toast->hwnd) {
+            DestroyWindow(toast->hwnd);
+            toast->hwnd = NULL;
+        }
+    }
+    toast_cache_clear();
 }
 
-static void toast_place(void) {
-    if (!g_toast_hwnd) return;
+/* 计算停留终点与屏幕右边缘外隐藏坐标（扣除阴影留白，使卡片视觉边缘距屏幕恰好 TOAST_EDGE_MARGIN） */
+static void toast_calc_positions(int* final_x, int* final_y, int* off_x) {
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    int x = wa.right - TOAST_W - 16;
-    int y = wa.bottom - TOAST_H - 16;
-    SetWindowPos(g_toast_hwnd, HWND_TOPMOST, x, y, TOAST_W, TOAST_H,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    *final_x = wa.right - TOAST_EDGE_MARGIN - TOAST_W - TOAST_PAD_L;
+    *final_y = wa.top + TOAST_EDGE_MARGIN - TOAST_PAD_T;
+    *off_x   = wa.right + 12 - TOAST_PAD_L;
+}
+
+static void toast_start_life_timer(Toast* toast) {
+    toast->life_t0 = GetTickCount64();
+    if (!toast->hover) {
+        SetTimer(toast->hwnd, TOAST_TIMER_LIFE, TOAST_ANIM_TICK, NULL);
+    }
+}
+
+/* 退出动画：单调向右加速滑出屏幕边缘并平滑淡出 */
+static void toast_dismiss(Toast* toast) {
+    if (!toast->hwnd || toast->state == 0 || toast->state == 3) return;
+    toast->life_remain = toast_remaining(toast);
+    KillTimer(toast->hwnd, TOAST_TIMER_LIFE);
+    KillTimer(toast->hwnd, TOAST_TIMER_SLIDE);
+    toast->start_x = toast->x;
+    toast->start_alpha = toast->alpha;
+    toast->anim_t0 = GetTickCount();
+    toast->state = 3;
+    SetTimer(toast->hwnd, TOAST_TIMER_OUT, TOAST_ANIM_TICK, NULL);
+}
+
+/* 弹簧过冲曲线 easeOutBack(s=1.18)：快速从屏幕右侧滑入，轻微越过终点约 7px 后柔和回落定格 */
+static float ease_out_back(float p) {
+    const float c1 = 1.18f;
+    const float c3 = c1 + 1.0f;
+    float u = p - 1.0f;
+    return 1.0f + c3 * u * u * u + c1 * u * u;
 }
 
 static LRESULT CALLBACK toast_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    Toast* toast = (Toast*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        const CREATESTRUCTW* create = (const CREATESTRUCTW*)lp;
+        toast = (Toast*)create->lpCreateParams;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)toast);
+        if (toast) toast->hwnd = h;
+    }
+    if (!toast) return DefWindowProcW(h, msg, wp, lp);
+
     switch (msg) {
     case WM_NCHITTEST:
         return HTCLIENT;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursor(NULL, toast->close_hover ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    case WM_MOUSEMOVE: {
+        if (toast->state == 0) return 0;
+        int cx = (int)(short)LOWORD(lp);
+        int cy = (int)(short)HIWORD(lp);
+        if (!toast->hover) {
+            toast->life_remain = toast_remaining(toast);
+            toast->hover = true;
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, h, 0 };
+            TrackMouseEvent(&tme);
+            if (toast->state == 2) {
+                KillTimer(h, TOAST_TIMER_LIFE);
+                toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
+            }
+        }
+        bool hit_x = toast_hit_close(cx, cy);
+        if (hit_x != toast->close_hover) {
+            toast_present_frame(toast, toast->x, toast->alpha, hit_x);
+            SetCursor(LoadCursor(NULL, hit_x ? IDC_HAND : IDC_ARROW));
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (!toast->hover) return 0;
+        toast->hover = false;
+        if (toast->state == 2) toast_start_life_timer(toast);
+        if (toast->state != 0) toast_present_frame(toast, toast->x, toast->alpha, false);
+        return 0;
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
-        toast_hide();
+        toast_dismiss(toast);
         return 0;
     case WM_TIMER:
-        if (wp == TOAST_TIMER_ID) {
-            toast_hide();
+        switch (wp) {
+        case TOAST_TIMER_SLIDE: {
+            if (toast->state != 1) return 0;
+            DWORD elapsed = GetTickCount() - toast->anim_t0;
+            float p = (float)elapsed / (float)TOAST_SLIDE_MS;
+            if (p >= 1.0f) p = 1.0f;
+
+            float ease = ease_out_back(p);
+            int dist = toast->start_x - toast->final_x;
+            int x = toast->start_x - (int)((float)dist * ease + (ease >= 0.0f ? 0.5f : -0.5f));
+
+            /* 前 45% 行程同步完成透明度渐显，入场柔和不生硬 */
+            float ap = p / 0.45f;
+            if (ap > 1.0f) ap = 1.0f;
+            float a_ease = 1.0f - (1.0f - ap) * (1.0f - ap);
+            unsigned char alpha = (unsigned char)((float)toast->start_alpha +
+                                  (255.0f - (float)toast->start_alpha) * a_ease + 0.5f);
+
+            if (p >= 1.0f) {
+                KillTimer(h, TOAST_TIMER_SLIDE);
+                toast->state = 2;
+                toast_start_life_timer(toast);
+                x = toast->final_x;
+                alpha = 255;
+            }
+            toast_present_frame(toast, x, alpha, toast->close_hover);
             return 0;
         }
-        break;
-    case WM_ERASEBKGND: {
-        /* 背景必须在这里画实，否则 class 无画刷时会出现“透明空窗” */
-        HDC hdc = (HDC)wp;
-        RECT rc;
-        GetClientRect(h, &rc);
-        HBRUSH bg = CreateSolidBrush(g_config.toast_bg_color);
-        FillRect(hdc, &rc, bg);
-        DeleteObject(bg);
-        return 1;
-    }
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(h, &ps);
-        RECT rc;
-        GetClientRect(h, &rc);
+        case TOAST_TIMER_LIFE:
+            if (toast->state != 2 || toast->hover) return 0;
+            toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
+            if (toast_remaining(toast) == 0) toast_dismiss(toast);
+            return 0;
+        case TOAST_TIMER_OUT: {
+            if (toast->state != 3) return 0;
+            DWORD elapsed = GetTickCount() - toast->anim_t0;
+            float p = (float)elapsed / (float)TOAST_OUT_MS;
+            if (p >= 1.0f) {
+                toast_hide(toast);
+                toast_reflow();
+                return 0;
+            }
 
-        COLORREF bg = g_config.toast_bg_color;
-        COLORREF accent = g_config.toast_accent_color;
-
-        HBRUSH bgbrush = CreateSolidBrush(bg);
-        FillRect(hdc, &rc, bgbrush);
-        DeleteObject(bgbrush);
-
-        RECT accent_rc = { 0, 0, 6, rc.bottom };
-        HBRUSH ab = CreateSolidBrush(accent);
-        FillRect(hdc, &accent_rc, ab);
-        DeleteObject(ab);
-
-        int text_left = 18;
-        if (g_config.toast_image[0]) {
-            int ih = TOAST_IMG_SIZE;
-            int iy = (rc.bottom - ih) / 2;
-            toast_img_draw(hdc, g_config.toast_image, 14, iy, ih, ih);
-            text_left = 14 + ih + 12;
+            float ease = p * p;
+            int dist = toast->off_x - toast->start_x;
+            int x = toast->start_x + (int)((float)dist * ease + 0.5f);
+            unsigned char alpha = (unsigned char)((float)toast->start_alpha * (1.0f - p * p) + 0.5f);
+            toast_present_frame(toast, x, alpha, toast->close_hover);
+            return 0;
         }
-
-        SetBkMode(hdc, TRANSPARENT);
-
-        HFONT title_font = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei");
-        HFONT body_font = CreateFontW(18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei");
-
-        HGDIOBJ old = SelectObject(hdc, title_font);
-        SetTextColor(hdc, RGB(255, 255, 255));
-        RECT tr = { text_left, 12, rc.right - 12, 40 };
-        DrawTextW(hdc, g_toast_title, -1, &tr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        SelectObject(hdc, body_font);
-        SetTextColor(hdc, RGB(210, 210, 210));
-        RECT br = { text_left, 44, rc.right - 12, rc.bottom - 10 };
-        DrawTextW(hdc, g_toast_body, -1, &br, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
-
-        SelectObject(hdc, old);
-        DeleteObject(title_font);
-        DeleteObject(body_font);
-        EndPaint(h, &ps);
-        return 0;
-    }
+        case TOAST_TIMER_MOVE: {
+            if (toast->state == 0 || !toast->moving) return 0;
+            DWORD elapsed = GetTickCount() - toast->move_t0;
+            float p = (float)elapsed / (float)TOAST_MOVE_MS;
+            if (p >= 1.0f) p = 1.0f;
+            float ease = p * p * (3.0f - 2.0f * p);
+            float offset = (float)(toast->target_y - toast->start_y) * ease;
+            toast->y = toast->start_y + (int)(offset + (offset >= 0.0f ? 0.5f : -0.5f));
+            if (p >= 1.0f) {
+                toast->y = toast->target_y;
+                toast->moving = false;
+                KillTimer(h, TOAST_TIMER_MOVE);
+            }
+            toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
+            return 0;
+        }
+        }
+        break;
     case WM_CLOSE:
-        toast_hide();
+        toast_hide(toast);
+        toast_reflow();
         return 0;
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        toast->hwnd = NULL;
+        break;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-static bool toast_ensure_window(void) {
-    if (g_toast_hwnd) return true;
+static bool toast_ensure_window(Toast* toast) {
+    if (toast->hwnd) return true;
 
     WNDCLASSW wc = { 0 };
     wc.lpfnWndProc = toast_wnd_proc;
@@ -216,33 +318,74 @@ static bool toast_ensure_window(void) {
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     RegisterClassW(&wc);
 
-    g_toast_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+    /* WM_NCCREATE 绑定实例前保持隐藏状态，创建期间不访问卡片。 */
+    toast->state = 0;
+    toast->hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         TOAST_CLASS_NAME, L"",
         WS_POPUP,
-        0, 0, TOAST_W, TOAST_H,
-        NULL, NULL, instacne, NULL);
-    return g_toast_hwnd != NULL;
+        0, 0, TOAST_WIN_W, TOAST_WIN_H,
+        NULL, NULL, instacne, toast);
+    return toast->hwnd != NULL;
 }
 
-static void toast_show(const wchar_t* title, const wchar_t* body) {
-    if (!toast_ensure_window()) return;
+/* 按窗口设置是否排除在截屏/录屏之外（分层窗口同样支持） */
+static void toast_apply_capture_affinity(Toast* toast) {
+    if (!toast->hwnd) return;
+    if (!toast->protect_capture) {
+        SetWindowDisplayAffinity(toast->hwnd, WDA_NONE);
+        return;
+    }
+    if (!SetWindowDisplayAffinity(toast->hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+        /* Win10 2004 之前的系统只支持在截屏中显示为黑块 */
+        SetWindowDisplayAffinity(toast->hwnd, WDA_MONITOR);
+    }
+}
 
-    wcsncpy_s(g_toast_title, _countof(g_toast_title), title ? title : L"", _TRUNCATE);
-    wcsncpy_s(g_toast_body, _countof(g_toast_body), body ? body : L"", _TRUNCATE);
+static void toast_show(const AppConfig* config, const wchar_t* title, const wchar_t* body,
+                       bool protect_capture) {
+    ToastCard* card = toast_prepare_card(config, title ? title : L"", body ? body : L"");
+    if (!card) return;
 
-    toast_place();
-    /* 强制置顶并重绘，避免被其它 TOPMOST 窗口（如全屏 OSD）盖住 */
-    SetWindowPos(g_toast_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(g_toast_hwnd, NULL, TRUE);
-    UpdateWindow(g_toast_hwnd);
-    SetTimer(g_toast_hwnd, TOAST_TIMER_ID, TOAST_SHOW_MS, NULL);
+    Toast* toast = &s_toasts[0];
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        if (s_toasts[i].state == 0) {
+            toast = &s_toasts[i];
+            break;
+        }
+        if (s_toasts[i].sequence < toast->sequence) toast = &s_toasts[i];
+    }
+    if (!toast_ensure_window(toast)) {
+        toast_release_card(card);
+        return;
+    }
+
+    /* 已满时先隐藏最旧的一窗，再显示新通知，退场窗口也占用名额。 */
+    toast_hide(toast);
+    toast->card = card;
+    toast->protect_capture = protect_capture;
+    toast_apply_capture_affinity(toast);
+    toast_calc_positions(&toast->final_x, &toast->top_y, &toast->off_x);
+    toast->start_x = toast->off_x;
+    toast->y = toast->top_y;
+    toast->start_y = toast->y;
+    toast->target_y = toast->y;
+    toast->start_alpha = 0;
+    toast->life_total = config->toast_duration_ms > 0 ? (ULONGLONG)config->toast_duration_ms : 1;
+    toast->life_remain = toast->life_total;
+    toast->life_t0 = 0;
+    toast->sequence = ++s_toast_sequence;
+    toast->anim_t0 = GetTickCount();
+    toast->state = 1;
+
+    toast_reflow();
+    toast_present_frame(toast, toast->start_x, toast->start_alpha, false);
+    ShowWindow(toast->hwnd, SW_SHOWNOACTIVATE);
+    SetTimer(toast->hwnd, TOAST_TIMER_SLIDE, TOAST_ANIM_TICK, NULL);
 }
 
 /* 托盘右键菜单项(固定文字，不进配置) */
 #define IDM_SETTINGS 0x1001  /* 设置... 完整面板 */
-#define IDM_POSITION 0x1002  /* 配置    文字位置 */
 #define IDM_ANALYSIS 0x1003  /* 分析    GDI+ 图表 */
 #define IDM_EXIT     0x1004  /* 退出 */
 
@@ -270,24 +413,35 @@ void notice_refresh_osd(void) {
     notice_render();
 }
 
-void send_balloon_notification(const wchar_t* title, const wchar_t* text) {
-    /* 桌面 Toast：不依赖系统通知中心/专注助手，一定能看见 */
-    toast_show(title, text);
+void send_toast_notification(const wchar_t* title, const wchar_t* text) {
+    /* 桌面 Toast 弹窗：右上角置顶滑入、停留时长可配置、无任何提示音；
+       也不再走系统通知中心/托盘气泡（会带系统提示音且可能被专注助手吞掉） */
+    toast_show(&g_config, title, text, true);
+}
 
-    /* 提示音：自定义音频或系统默认 */
-    toast_sound_play(g_config.toast_sound);
+static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* source) {
+    SYSTEMTIME now;
+    wchar_t body[96];
+    GetLocalTime(&now);
+    (void)source;
+    swprintf_s(body, _countof(body), L"%02d:%02d:%02d",
+               now.wHour, now.wMinute, now.wSecond);
+    toast_show(config, title, body, true);
+}
 
-    /* 同时尝试托盘气泡（Win10/11 可能进通知中心，作补充） */
-    if (!hwnd) return;
-    NOTIFYICONDATA nid = { 0 };
-    nid.cbSize = sizeof(NOTIFYICONDATA);
-    nid.hWnd = hwnd;
-    nid.uID = 1;
-    nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = NIIF_INFO;
-    if (title) wcscpy_s(nid.szInfoTitle, _countof(nid.szInfoTitle), title);
-    if (text)  wcscpy_s(nid.szInfo, _countof(nid.szInfo), text);
-    Shell_NotifyIcon(NIM_MODIFY, &nid);
+void notice_preview_toast(const AppConfig* config) {
+    toast_show_event(config, L"测试弹窗", L"设置预览");
+}
+
+void notice_preview_capture_test(const AppConfig* config) {
+    SYSTEMTIME now;
+    wchar_t body[96];
+    GetLocalTime(&now);
+    swprintf_s(body, _countof(body), L"%02d:%02d:%02d",
+               now.wHour, now.wMinute, now.wSecond);
+    /* 同时弹一关一开两张：新窗置顶，截屏里只会留下“未开启防截屏”那张 */
+    toast_show(config, L"未开启防截屏", body, false);
+    toast_show(config, L"已开启防截屏", body, true);
 }
 
 static void show_tray_menu(void) {
@@ -297,7 +451,6 @@ static void show_tray_menu(void) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"设置...");
-    AppendMenuW(menu, MF_STRING, IDM_POSITION, L"配置");
     AppendMenuW(menu, MF_STRING, IDM_ANALYSIS, L"分析");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, IDM_EXIT, L"退出");
@@ -325,16 +478,12 @@ static void show_tray_menu(void) {
         }
         break;
 
-    case IDM_POSITION:
-        position_panel_show(instacne, &g_config);
-        notice_render();
-        break;
-
     case IDM_ANALYSIS:
         analysis_show(instacne);
         break;
 
     case IDM_EXIT:
+        toast_cleanup();
         notice_cleanup_tray();
         PostQuitMessage(0);
         break;
@@ -359,16 +508,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 g_fading = false;
                 g_text_alpha = 1.0f;
                 KillTimer(hwnd, FADE_TIMER_ID);
-                send_balloon_notification(g_config.start_title, g_config.start_body);
+                toast_show_event(&g_config, g_config.start_title, L"未知");
             }
             else if (current_ui_state == status_watching) {
                 g_fading = false;
                 g_text_alpha = 1.0f;
                 KillTimer(hwnd, FADE_TIMER_ID);
-                send_balloon_notification(g_config.watching_title, g_config.watching_body);
+                toast_show_event(&g_config, g_config.watching_title, L"未知");
             }
             else if (current_ui_state == status_stop) {
-                send_balloon_notification(g_config.stop_title, g_config.stop_body);
+                toast_show_event(&g_config, g_config.stop_title, L"未知");
                 g_fading = true;
                 g_text_alpha = 1.0f;
                 SetTimer(hwnd, FADE_TIMER_ID, 30, NULL);
@@ -405,13 +554,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_DESTROY: {
         KillTimer(hwnd, FADE_TIMER_ID);
-        toast_sound_stop();
-        toast_hide();
-        toast_img_clear();
-        if (g_toast_hwnd) {
-            DestroyWindow(g_toast_hwnd);
-            g_toast_hwnd = NULL;
-        }
+        toast_cleanup();
         NOTIFYICONDATA nid = { 0 };
         nid.cbSize = sizeof(NOTIFYICONDATA);
         nid.hWnd = hwnd;

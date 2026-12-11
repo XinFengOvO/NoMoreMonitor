@@ -94,11 +94,13 @@ void config_defaults(AppConfig* c) {
     if (!c) return;
     memset(c, 0, sizeof(*c));
 
-    c->pause_seconds = 5;
+    c->pause_seconds = 3;
     c->show_image = false;
     c->image_replace = false;
     c->image_scale = 100;
     c->advanced_mode = false;
+    c->auto_start = true;   /* 默认开机自启，可在设置面板关闭 */
+    c->ui_mode = -1;        /* 首次启动询问一次提示模式，选择后记住不再询问 */
     c->data_dir[0] = L'\0';
 
     c->text_position = 4;   /* 居中 */
@@ -124,16 +126,16 @@ void config_defaults(AppConfig* c) {
     wcscpy_s(c->stop_title,     _countof(c->stop_title),     L"风停了");
     wcscpy_s(c->stop_body,      _countof(c->stop_body),      L"We are safe... temporarily");
     wcscpy_s(c->tray_tip,       _countof(c->tray_tip),       L"Lilith Status");
-    c->toast_sound[0] = L'\0';   /* 空 = 系统默认提示音 */
-    c->toast_bg_color     = RGB(36, 36, 36);
-    c->toast_accent_color = RGB(255, 105, 180);
-    c->toast_image[0]     = L'\0';
+    c->toast_duration_ms = 5000;                     /* 弹窗持续时间，默认 5 秒 */
+    c->toast_bg_color     = RGB(255, 243, 205);   /* 淡暖黄底 #FFF3CD（参考图实测） */
+    c->toast_accent_color = RGB(255, 193, 7);     /* 明亮金黄边框 #FFC107（参考图实测） */
+    c->toast_image[0]     = L'\0';   /* 空串 = 默认金色警告三角图标 */
 
     c->start_image[0] = L'\0';
     c->watching_image[0] = L'\0';
     c->stop_image[0] = L'\0';
 
-    c->show_console = true;
+    c->show_console = false;   /* 默认隐蔽运行：无控制台窗口（可在 INI/面板中开启） */
     wcscpy_s(c->console_color, _countof(c->console_color), L"0E");
 
     wcscpy_s(c->console_title,             _countof(c->console_title), L"[Lilith]NoMoreMonitor --dev:YDS inspiration from LHX");
@@ -146,6 +148,54 @@ void config_defaults(AppConfig* c) {
     wcscpy_s(c->console_mission_completed, _countof(c->console_mission_completed), L"mission completed!");
     wcscpy_s(c->console_spy_start,         _countof(c->console_spy_start), L"Spy start!");
     wcscpy_s(c->console_spy_stop,          _countof(c->console_spy_stop), L"Spy stop!");
+}
+
+/* ================= 开机自启（当前用户 Run 启动项） ================= */
+
+#define AUTOSTART_RUN_KEY  L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define AUTOSTART_VALUE    L"NoMoreMonitor"
+
+bool config_autostart_enabled(void) {
+    HKEY key = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+        return false;
+
+    DWORD type = 0;
+    DWORD size = 0;
+    LONG r = RegQueryValueExW(key, AUTOSTART_VALUE, NULL, &type, NULL, &size);
+    RegCloseKey(key);
+    return r == ERROR_SUCCESS && size > sizeof(wchar_t) &&
+           (type == REG_SZ || type == REG_EXPAND_SZ);
+}
+
+bool config_apply_autostart(bool enable) {
+    HKEY key = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0, NULL, 0,
+                        KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    bool ok = false;
+    if (enable) {
+        /* 记录当前 EXE 绝对路径（带引号，兼容含空格的目录）；
+           程序被移动后重新保存一次设置即可刷新启动项路径 */
+        wchar_t exe[MAX_PATH] = { 0 };
+        DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            wchar_t cmd[MAX_PATH + 4];
+            swprintf_s(cmd, _countof(cmd), L"\"%s\"", exe);
+            ok = RegSetValueExW(key, AUTOSTART_VALUE, 0, REG_SZ,
+                                (const BYTE*)cmd,
+                                (DWORD)((wcslen(cmd) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+        }
+    }
+    else {
+        LONG r = RegDeleteValueW(key, AUTOSTART_VALUE);
+        ok = (r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND);
+    }
+
+    RegCloseKey(key);
+    return ok;
 }
 
 void config_get_data_dir(wchar_t* buf, size_t len, HMODULE mod) {
@@ -206,6 +256,12 @@ static void apply_key(AppConfig* c, const wchar_t* sec, const wchar_t* key, cons
         else if (wcscmp(key, L"image_replace") == 0) { c->image_replace = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
         else if (wcscmp(key, L"image_scale") == 0) { c->image_scale = _wtoi(val); if (c->image_scale < 10) c->image_scale = 10; if (c->image_scale > 400) c->image_scale = 400; }
         else if (wcscmp(key, L"advanced_mode") == 0) { c->advanced_mode = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
+        else if (wcscmp(key, L"auto_start") == 0) { c->auto_start = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
+        else if (wcscmp(key, L"ui_mode") == 0) {
+            c->ui_mode = _wtoi(val);
+            if (c->ui_mode < -1) c->ui_mode = -1;
+            if (c->ui_mode > 1) c->ui_mode = 1;
+        }
         else if (wcscmp(key, L"data_dir") == 0) set_str_field(c->data_dir, _countof(c->data_dir), val);
     }
     else if (wcscmp(sec, L"text") == 0) {
@@ -241,7 +297,11 @@ static void apply_key(AppConfig* c, const wchar_t* sec, const wchar_t* key, cons
         else if (wcscmp(key, L"stop_title") == 0) set_str_field(c->stop_title, _countof(c->stop_title), val);
         else if (wcscmp(key, L"stop_body") == 0) set_str_field(c->stop_body, _countof(c->stop_body), val);
         else if (wcscmp(key, L"tray_tip") == 0) set_str_field(c->tray_tip, _countof(c->tray_tip), val);
-        else if (wcscmp(key, L"toast_sound") == 0) set_str_field(c->toast_sound, _countof(c->toast_sound), val);
+        else if (wcscmp(key, L"toast_duration_ms") == 0) {
+            c->toast_duration_ms = _wtoi(val);
+            if (c->toast_duration_ms < 500) c->toast_duration_ms = 500;
+            if (c->toast_duration_ms > 60000) c->toast_duration_ms = 60000;
+        }
         else if (wcscmp(key, L"toast_bg_color") == 0) c->toast_bg_color = hex_to_color(val);
         else if (wcscmp(key, L"toast_accent_color") == 0) c->toast_accent_color = hex_to_color(val);
         else if (wcscmp(key, L"toast_image") == 0) set_str_field(c->toast_image, _countof(c->toast_image), val);
@@ -339,6 +399,8 @@ bool config_save(const AppConfig* c, HMODULE mod) {
     buf_append(buf, _countof(buf), &pos, L"image_replace=%d\r\n", c->image_replace ? 1 : 0);
     buf_append(buf, _countof(buf), &pos, L"image_scale=%d\r\n", c->image_scale);
     buf_append(buf, _countof(buf), &pos, L"advanced_mode=%d\r\n", c->advanced_mode ? 1 : 0);
+    buf_append(buf, _countof(buf), &pos, L"auto_start=%d\r\n", c->auto_start ? 1 : 0);
+    buf_append(buf, _countof(buf), &pos, L"ui_mode=%d\r\n", c->ui_mode);
     buf_append(buf, _countof(buf), &pos, L"data_dir=%s\r\n", c->data_dir);
     buf_append(buf, _countof(buf), &pos, L"\r\n");
 
@@ -373,7 +435,7 @@ bool config_save(const AppConfig* c, HMODULE mod) {
     buf_append(buf, _countof(buf), &pos, L"stop_title=%s\r\n", c->stop_title);
     buf_append(buf, _countof(buf), &pos, L"stop_body=%s\r\n", c->stop_body);
     buf_append(buf, _countof(buf), &pos, L"tray_tip=%s\r\n", c->tray_tip);
-    buf_append(buf, _countof(buf), &pos, L"toast_sound=%s\r\n", c->toast_sound);
+    buf_append(buf, _countof(buf), &pos, L"toast_duration_ms=%d\r\n", c->toast_duration_ms);
     color_to_hex(c->toast_bg_color, tmp, _countof(tmp));
     buf_append(buf, _countof(buf), &pos, L"toast_bg_color=%s\r\n", tmp);
     color_to_hex(c->toast_accent_color, tmp, _countof(tmp));

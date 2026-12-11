@@ -18,7 +18,11 @@ extern HWND hwnd;
 extern bool g_use_osd;
 
 bool notice_window_init();
-void send_balloon_notification(const wchar_t* title, const wchar_t* text);
+void send_toast_notification(const wchar_t* title, const wchar_t* text);
+struct AppConfig;
+void notice_preview_toast(const struct AppConfig* config);
+/* 防截屏对比：同时弹出“未开启/已开启防截屏”两张通知，便于截屏验证 */
+void notice_preview_capture_test(const struct AppConfig* config);
 void notice_cleanup_tray(void);
 void notice_refresh_osd(void);   /* 立即按当前状态/配置重绘 OSD */
 
