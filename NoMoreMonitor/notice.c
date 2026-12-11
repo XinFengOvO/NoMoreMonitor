@@ -501,11 +501,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_APP + 2: {
-        /* NOTIFYICON_VERSION_4：事件类型在 lParam 的 LOWORD 里，
-           HIWORD 可能是鼠标坐标，必须用 LOWORD(lParam) 判断。 */
+        /* 改用 NOTIFYICON_VERSION_3：v4 下鼠标滑过图标也会发 NIN_SELECT，
+           导致菜单自动弹出；v3 回调的 lParam 就是鼠标消息，滑过只发 WM_MOUSEMOVE。 */
         UINT evt = LOWORD(lParam);
-        if (evt == WM_LBUTTONUP || evt == WM_RBUTTONUP ||
-            evt == WM_CONTEXTMENU || evt == NIN_SELECT || evt == NIN_POPUPMENU) {
+        if (evt == WM_LBUTTONUP || evt == WM_RBUTTONUP) {
             show_tray_menu();
         }
         return 0;
@@ -592,7 +591,7 @@ bool notice_window_init() {
         return false;
     }
 
-    nid.uVersion = NOTIFYICON_VERSION_4;
+    nid.uVersion = NOTIFYICON_VERSION;   /* v3：滑过图标不发选择事件 */
     Shell_NotifyIcon(NIM_SETVERSION, &nid);
 
     notice_render();
