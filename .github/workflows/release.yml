@@ -18,6 +18,22 @@ jobs:
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 计算版本与更新说明
+        id: ver
+        shell: pwsh
+        run: |
+          $base = (Get-Content VERSION -Raw).Trim()
+          if (git tag -l "v$base") { $ver = "$base.$env:GITHUB_RUN_NUMBER" } else { $ver = $base }
+          $prev = git describe --tags --abbrev=0 2>$null
+          if ($prev) { $range = "$prev..HEAD" } else { $range = "HEAD" }
+          $lines = git log -n 20 --pretty=format:'- %s' $range
+          $short = $env:GITHUB_SHA.Substring(0, 7)
+          $body = "- 基于提交 $short 构建`n`n$lines"
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "body<<RELEASE_BODY`n$body`nRELEASE_BODY" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 安装 MinGW (i686)
         uses: msys2/setup-msys2@v2
@@ -71,11 +87,11 @@ jobs:
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Build ${{ github.run_number }} (${{ github.sha }})
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: NoMoreMonitor ${{ steps.ver.outputs.tag }}
+          body: ${{ steps.ver.outputs.body }}
           draft: false
           prerelease: false
-          generate_release_notes: true
           files: |
             out/NoMoreMonitor.exe
             out/NoMoreMonitor_Dll.dll
