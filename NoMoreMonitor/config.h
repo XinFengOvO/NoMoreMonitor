@@ -13,39 +13,18 @@ extern "C" {
  * 配置文件为与可执行文件同目录的 NoMoreMonitor.ini。
  * 宿主程序(NoMoreMonitor.exe) 与注入 DLL(NoMoreMonitor_Dll.dll) 位于同一目录，
  * 二者都通过本模块读取同一份配置：
- *   - EXE 读取 OSD 大字/颜色、桌面通知弹窗、图片、控制台文字；
- *   - DLL 读取 暂停秒数(pause_seconds) 与 倒计时文字(countdown_text)。
+ *   - EXE 读取 OSD 状态图片、桌面通知弹窗、控制台文字；
+ *   - DLL 读取 暂停秒数(pause_seconds)。
  */
 
 typedef struct AppConfig {
     /* ---- 通用 ---- */
     int      pause_seconds;      /* 捕获开始前的倒计时秒数 */
     bool     show_image;         /* 是否显示图片 */
-    bool     image_replace;      /* true: 图片替代文字; false: 图片叠加在文字下 */
     int      image_scale;        /* 图片显示缩放百分比，100=适配屏幕 */
     bool     advanced_mode;      /* 配置面板是否打开专业模式 */
     bool     auto_start;         /* 开机自启（写入当前用户 Run 启动项），默认开启 */
-    int      ui_mode;            /* 提示模式：-1=尚未选择(首次启动询问), 0=仅通知, 1=巨幅文本+通知 */
     wchar_t  data_dir[MAX_PATH]; /* spy 数据目录，空串=与程序同目录 */
-
-    /* ---- OSD 文字 ---- */
-    wchar_t  start_text[128];
-    wchar_t  watching_text[128];
-    wchar_t  stop_text[128];
-    wchar_t  countdown_text[128];  /* 倒计时文字，可用 %d 表示剩余秒数 */
-    int      text_font_size;       /* 主状态文字字号(px)，默认 120 */
-    int      letter_spacing;       /* 字间距(px)，可为负，默认 0 */
-
-    /* ---- OSD 文字位置：0~8 九宫格(0左上 1上 2右上 3左 4中 5右 6左下 7下 8右下) ---- */
-    int      text_position;
-    int      text_offset_x;      /* 像素微调 */
-    int      text_offset_y;
-
-    /* ---- OSD 颜色 ---- */
-    COLORREF start_color;
-    COLORREF watching_color;
-    COLORREF stop_color;
-    COLORREF log_color;
 
     /* ---- 桌面通知弹窗 + 托盘 ---- */
     wchar_t  start_title[64];

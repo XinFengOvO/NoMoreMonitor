@@ -13,15 +13,6 @@ HINSTANCE instacne;
 HWND hwnd;
 int current_ui_state = status_waiting;
 
-bool g_use_osd = true;
-wchar_t g_log_text[1024] = { 0 };
-
-#define FADE_TIMER_ID 1
-#define FADE_STEP     0.02f   /* 每次计时器滴答减少的透明度(约 1.5s 淡出) */
-
-static float g_text_alpha = 1.0f;
-static bool  g_fading = false;
-
 /* ---- 桌面 Toast 弹窗（右上角贴边置顶：弹性入场、向右淡出、悬停暂停、无提示音） ---- */
 #define TOAST_CLASS_NAME  L"NoMoreMonitor.Toast"
 #define TOAST_TIMER_LIFE  3      /* 停留计时（时长 = g_config.toast_duration_ms） */
@@ -401,12 +392,7 @@ static void toast_show(const AppConfig* config, const wchar_t* title, const wcha
 
 static void notice_render(void) {
     if (!hwnd) return;
-    /* 仅通知模式：OSD 不画任何文字/图片，提示只走 Toast */
-    if (!g_use_osd) {
-        osd_render(hwnd, status_waiting, &g_config, NULL, 0.0f);
-        return;
-    }
-    osd_render(hwnd, current_ui_state, &g_config, g_log_text, g_text_alpha);
+    osd_render(hwnd, current_ui_state, &g_config);
 }
 
 void notice_refresh_osd(void) {
@@ -495,49 +481,22 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_IPC_STATE: {
         int incoming_state = (int)wParam;
 
-        if (incoming_state == status_log) {
-            if (lParam != 0) {
-                wcscpy_s(g_log_text, _countof(g_log_text), (const wchar_t*)lParam);
-            }
-        }
-        else {
+        /* status_log（倒计时等附加日志）已不再渲染，直接忽略 */
+        if (incoming_state != status_log) {
             current_ui_state = incoming_state;
-            g_log_text[0] = L'\0';
 
             if (current_ui_state == status_start) {
-                g_fading = false;
-                g_text_alpha = 1.0f;
-                KillTimer(hwnd, FADE_TIMER_ID);
                 toast_show_event(&g_config, g_config.start_title, L"未知");
             }
             else if (current_ui_state == status_watching) {
-                g_fading = false;
-                g_text_alpha = 1.0f;
-                KillTimer(hwnd, FADE_TIMER_ID);
                 toast_show_event(&g_config, g_config.watching_title, L"未知");
             }
             else if (current_ui_state == status_stop) {
                 toast_show_event(&g_config, g_config.stop_title, L"未知");
-                g_fading = true;
-                g_text_alpha = 1.0f;
-                SetTimer(hwnd, FADE_TIMER_ID, 30, NULL);
             }
         }
 
         notice_render();
-        return 0;
-    }
-
-    case WM_TIMER: {
-        if (wParam == FADE_TIMER_ID && g_fading) {
-            g_text_alpha -= FADE_STEP;
-            if (g_text_alpha <= 0.0f) {
-                g_text_alpha = 0.0f;
-                g_fading = false;
-                KillTimer(hwnd, FADE_TIMER_ID);
-            }
-            notice_render();
-        }
         return 0;
     }
 
@@ -553,7 +512,6 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_DESTROY: {
-        KillTimer(hwnd, FADE_TIMER_ID);
         toast_cleanup();
         NOTIFYICONDATA nid = { 0 };
         nid.cbSize = sizeof(NOTIFYICONDATA);

@@ -39,9 +39,6 @@
     <ClCompile Include="osd_render.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="position_panel.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="preview_window.c">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -78,9 +75,6 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="osd_render.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="position_panel.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="preview_window.h">

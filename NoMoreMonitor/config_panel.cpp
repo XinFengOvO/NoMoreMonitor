@@ -829,22 +829,6 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 if (pd) {
                     AppConfig defaults;
                     config_defaults(&defaults);
-                    /* 隐藏的文字配置始终沿用打开面板时的值。 */
-                    defaults.start_color = pd->target->start_color;
-                    defaults.watching_color = pd->target->watching_color;
-                    defaults.stop_color = pd->target->stop_color;
-                    defaults.log_color = pd->target->log_color;
-                    defaults.ui_mode = pd->target->ui_mode;
-                    defaults.image_replace = pd->target->image_replace;
-                    wcscpy_s(defaults.start_text, pd->target->start_text);
-                    wcscpy_s(defaults.watching_text, pd->target->watching_text);
-                    wcscpy_s(defaults.stop_text, pd->target->stop_text);
-                    wcscpy_s(defaults.countdown_text, pd->target->countdown_text);
-                    defaults.text_font_size = pd->target->text_font_size;
-                    defaults.letter_spacing = pd->target->letter_spacing;
-                    defaults.text_position = pd->target->text_position;
-                    defaults.text_offset_x = pd->target->text_offset_x;
-                    defaults.text_offset_y = pd->target->text_offset_y;
                     pd->work = defaults;
                     write_controls(pd);
                 }

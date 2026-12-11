@@ -157,7 +157,6 @@
     <ClCompile Include="messager.c" />
     <ClCompile Include="notice.c" />
     <ClCompile Include="osd_render.cpp" />
-    <ClCompile Include="position_panel.cpp" />
     <ClCompile Include="preview_window.c" />
     <ClCompile Include="spy_data.c" />
     <ClCompile Include="stbi_imp.c" />
@@ -172,7 +171,6 @@
     <ClInclude Include="messager.h" />
     <ClInclude Include="notice.h" />
     <ClInclude Include="osd_render.h" />
-    <ClInclude Include="position_panel.h" />
     <ClInclude Include="preview_window.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="spy_data.h" />

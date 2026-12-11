@@ -96,28 +96,10 @@ void config_defaults(AppConfig* c) {
 
     c->pause_seconds = 3;
     c->show_image = false;
-    c->image_replace = false;
     c->image_scale = 100;
     c->advanced_mode = false;
     c->auto_start = true;   /* 默认开机自启，可在设置面板关闭 */
-    c->ui_mode = -1;        /* 首次启动询问一次提示模式，选择后记住不再询问 */
     c->data_dir[0] = L'\0';
-
-    c->text_position = 4;   /* 居中 */
-    c->text_offset_x = 0;
-    c->text_offset_y = 0;
-
-    wcscpy_s(c->start_text,    _countof(c->start_text),    L"起风了");
-    wcscpy_s(c->watching_text, _countof(c->watching_text), L"风好大");
-    wcscpy_s(c->stop_text,     _countof(c->stop_text),     L"风停了");
-    wcscpy_s(c->countdown_text,_countof(c->countdown_text),L"Delay %d s");
-    c->text_font_size = 120;
-    c->letter_spacing = 0;
-
-    c->start_color    = RGB(255, 0, 0);
-    c->watching_color = RGB(255, 165, 0);
-    c->stop_color     = RGB(255, 105, 180);
-    c->log_color      = RGB(255, 255, 0);
 
     wcscpy_s(c->start_title,    _countof(c->start_title),    L"起风了");
     wcscpy_s(c->start_body,     _countof(c->start_body),     L"Ready to face challenge");
@@ -253,41 +235,10 @@ static void apply_key(AppConfig* c, const wchar_t* sec, const wchar_t* key, cons
     if (wcscmp(sec, L"general") == 0) {
         if (wcscmp(key, L"pause_seconds") == 0) { c->pause_seconds = _wtoi(val); if (c->pause_seconds < 1) c->pause_seconds = 1; }
         else if (wcscmp(key, L"show_image") == 0) { c->show_image = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
-        else if (wcscmp(key, L"image_replace") == 0) { c->image_replace = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
         else if (wcscmp(key, L"image_scale") == 0) { c->image_scale = _wtoi(val); if (c->image_scale < 10) c->image_scale = 10; if (c->image_scale > 400) c->image_scale = 400; }
         else if (wcscmp(key, L"advanced_mode") == 0) { c->advanced_mode = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
         else if (wcscmp(key, L"auto_start") == 0) { c->auto_start = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0); }
-        else if (wcscmp(key, L"ui_mode") == 0) {
-            c->ui_mode = _wtoi(val);
-            if (c->ui_mode < -1) c->ui_mode = -1;
-            if (c->ui_mode > 1) c->ui_mode = 1;
-        }
         else if (wcscmp(key, L"data_dir") == 0) set_str_field(c->data_dir, _countof(c->data_dir), val);
-    }
-    else if (wcscmp(sec, L"text") == 0) {
-        if (wcscmp(key, L"start_text") == 0) set_str_field(c->start_text, _countof(c->start_text), val);
-        else if (wcscmp(key, L"watching_text") == 0) set_str_field(c->watching_text, _countof(c->watching_text), val);
-        else if (wcscmp(key, L"stop_text") == 0) set_str_field(c->stop_text, _countof(c->stop_text), val);
-        else if (wcscmp(key, L"countdown_text") == 0) set_str_field(c->countdown_text, _countof(c->countdown_text), val);
-        else if (wcscmp(key, L"text_font_size") == 0) {
-            c->text_font_size = _wtoi(val);
-            if (c->text_font_size < 16) c->text_font_size = 16;
-            if (c->text_font_size > 240) c->text_font_size = 240;
-        }
-        else if (wcscmp(key, L"letter_spacing") == 0) {
-            c->letter_spacing = _wtoi(val);
-            if (c->letter_spacing < -20) c->letter_spacing = -20;
-            if (c->letter_spacing > 80) c->letter_spacing = 80;
-        }
-        else if (wcscmp(key, L"text_position") == 0) { c->text_position = _wtoi(val); if (c->text_position < 0 || c->text_position > 8) c->text_position = 4; }
-        else if (wcscmp(key, L"text_offset_x") == 0) c->text_offset_x = _wtoi(val);
-        else if (wcscmp(key, L"text_offset_y") == 0) c->text_offset_y = _wtoi(val);
-    }
-    else if (wcscmp(sec, L"color") == 0) {
-        if (wcscmp(key, L"start_color") == 0) c->start_color = hex_to_color(val);
-        else if (wcscmp(key, L"watching_color") == 0) c->watching_color = hex_to_color(val);
-        else if (wcscmp(key, L"stop_color") == 0) c->stop_color = hex_to_color(val);
-        else if (wcscmp(key, L"log_color") == 0) c->log_color = hex_to_color(val);
     }
     else if (wcscmp(sec, L"notify") == 0) {
         if (wcscmp(key, L"start_title") == 0) set_str_field(c->start_title, _countof(c->start_title), val);
@@ -396,35 +347,10 @@ bool config_save(const AppConfig* c, HMODULE mod) {
     buf_append(buf, _countof(buf), &pos, L"[general]\r\n");
     buf_append(buf, _countof(buf), &pos, L"pause_seconds=%d\r\n", c->pause_seconds);
     buf_append(buf, _countof(buf), &pos, L"show_image=%d\r\n", c->show_image ? 1 : 0);
-    buf_append(buf, _countof(buf), &pos, L"image_replace=%d\r\n", c->image_replace ? 1 : 0);
     buf_append(buf, _countof(buf), &pos, L"image_scale=%d\r\n", c->image_scale);
     buf_append(buf, _countof(buf), &pos, L"advanced_mode=%d\r\n", c->advanced_mode ? 1 : 0);
     buf_append(buf, _countof(buf), &pos, L"auto_start=%d\r\n", c->auto_start ? 1 : 0);
-    buf_append(buf, _countof(buf), &pos, L"ui_mode=%d\r\n", c->ui_mode);
     buf_append(buf, _countof(buf), &pos, L"data_dir=%s\r\n", c->data_dir);
-    buf_append(buf, _countof(buf), &pos, L"\r\n");
-
-    buf_append(buf, _countof(buf), &pos, L"[text]\r\n");
-    buf_append(buf, _countof(buf), &pos, L"start_text=%s\r\n", c->start_text);
-    buf_append(buf, _countof(buf), &pos, L"watching_text=%s\r\n", c->watching_text);
-    buf_append(buf, _countof(buf), &pos, L"stop_text=%s\r\n", c->stop_text);
-    buf_append(buf, _countof(buf), &pos, L"countdown_text=%s\r\n", c->countdown_text);
-    buf_append(buf, _countof(buf), &pos, L"text_font_size=%d\r\n", c->text_font_size);
-    buf_append(buf, _countof(buf), &pos, L"letter_spacing=%d\r\n", c->letter_spacing);
-    buf_append(buf, _countof(buf), &pos, L"text_position=%d\r\n", c->text_position);
-    buf_append(buf, _countof(buf), &pos, L"text_offset_x=%d\r\n", c->text_offset_x);
-    buf_append(buf, _countof(buf), &pos, L"text_offset_y=%d\r\n", c->text_offset_y);
-    buf_append(buf, _countof(buf), &pos, L"\r\n");
-
-    buf_append(buf, _countof(buf), &pos, L"[color]\r\n");
-    color_to_hex(c->start_color, tmp, _countof(tmp));
-    buf_append(buf, _countof(buf), &pos, L"start_color=%s\r\n", tmp);
-    color_to_hex(c->watching_color, tmp, _countof(tmp));
-    buf_append(buf, _countof(buf), &pos, L"watching_color=%s\r\n", tmp);
-    color_to_hex(c->stop_color, tmp, _countof(tmp));
-    buf_append(buf, _countof(buf), &pos, L"stop_color=%s\r\n", tmp);
-    color_to_hex(c->log_color, tmp, _countof(tmp));
-    buf_append(buf, _countof(buf), &pos, L"log_color=%s\r\n", tmp);
     buf_append(buf, _countof(buf), &pos, L"\r\n");
 
     buf_append(buf, _countof(buf), &pos, L"[notify]\r\n");

@@ -151,25 +151,12 @@ int main() {
     /* 诊断：确认当前进程是否真的以管理员（提权）运行 */
     con_printf(L"[*]Process elevated (admin): %s\n", process_is_elevated() ? L"YES" : L"NO");
 
-    /* 仅在未保存提示模式时询问。 */
-    if (g_config.ui_mode != 0 && g_config.ui_mode != 1) {
-        int choice = MessageBoxW(NULL,
-                                 L"是否以巨幅文本 + 通知的形式来提示？\n\n"
-                                 L"选择「否」将仅显示桌面弹窗。程序会记住此次选择。",
-                                 L"Lilith is all you need",
-                                 MB_YESNO | MB_ICONQUESTION);
-        g_config.ui_mode = (choice == IDYES) ? 1 : 0;
-        config_save(&g_config, NULL);
-    }
-    g_use_osd = (g_config.ui_mode == 1);
-    con_printf(L"[-]%s\n", g_use_osd ? g_config.console_mode_on : g_config.console_mode_off);
+    con_printf(L"[-]NoMoreMonitor ready\n");
     if (!messager_init()) { con_printf(L"[!]messager init failed\n"); goto MAIN_FAILED; }
     if (!notice_window_init()) { con_printf(L"[!]notice init failed\n"); messager_uninit(); goto MAIN_FAILED; }
-    /* 模式选定后立刻弹一次桌面 Toast，两种模式都要能看见 */
-    send_toast_notification(
-        g_config.tray_tip,
-        g_use_osd ? L"巨幅文本 + 通知模式已就绪" : L"仅通知模式已就绪");
-    /* 默认隐蔽运行：选完模式即彻底关闭控制台（不再保留日志窗口与 conhost 进程） */
+    /* 启动后立刻弹一次桌面 Toast */
+    send_toast_notification(g_config.tray_tip, L"监控已就绪");
+    /* 默认隐蔽运行：启动完成后彻底关闭控制台（不再保留日志窗口与 conhost 进程） */
     if (!g_config.show_console) FreeConsole();
     while (1) {
         con_printf(L"[-]%s\n", g_config.console_waiting);

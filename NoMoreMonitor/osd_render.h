@@ -13,12 +13,10 @@ bool osd_init(void);
 void osd_shutdown(void);
 
 /*
- * 把当前状态渲染到 OSD 分层窗口。
+ * 把当前状态对应的图片渲染到 OSD 分层窗口(居中显示，不绘制任何文字)。
  * state : status_waiting / status_start / status_watching / status_stop
- * log_text : 附加日志行(倒计时等)，可为 NULL/空串
- * text_alpha : 主状态文字的透明度 0.0f ~ 1.0f(用于 stop 淡出)
  */
-void osd_render(HWND hwnd, int state, const AppConfig* cfg, const wchar_t* log_text, float text_alpha);
+void osd_render(HWND hwnd, int state, const AppConfig* cfg);
 
 /* ================= 桌面 Toast 弹窗（右上角置顶，分层窗口逐像素 alpha） ================= */
 

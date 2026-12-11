@@ -4,6 +4,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v1.5] - 2026-12-11
+
+### 移除
+
+* **巨幅文本 / OSD 文字整体移除**：删除三状态全屏大字、倒计时日志行、文字淡出动画；启动时不再询问「巨幅文本 + 通知 / 仅通知」，提醒只保留自绘桌面弹窗。
+* **相关配置项**：`ui_mode`、`start_text` / `watching_text` / `stop_text`、`countdown_text`、`text_font_size`、`letter_spacing`、`text_position`、`text_offset_x/y`、OSD 三状态颜色与日志颜色、`image_replace`。
+* **托盘「配置」位置面板**：`position_panel.cpp/h` 已无入口，整模块删除。
+
+### 变更
+
+* OSD 分层窗口从此只负责显示三状态图片：居中适配屏幕，按 `image_scale` 百分比缩放。
+* DLL 侧倒计时只做静默延时，不再向上层发送日志文本。
+
 ## [v1.4] - 2026-12-11
 
 ### 新增

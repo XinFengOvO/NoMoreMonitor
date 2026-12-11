@@ -52,11 +52,8 @@ bool is_init = false;
 static volatile LONG g_in_hook = 0;
 static volatile LONG g_in_mf_hook = 0; 
 
-void countdown_delay(int seconds, const wchar_t* fmt) {
-	wchar_t msg_buf[256];
+void countdown_delay(int seconds) {
 	for (int i = seconds; i > 0; i--) {
-		swprintf_s(msg_buf, _countof(msg_buf), fmt, i);
-		msg_pass(msg_buf, status_log, 0);
 		smart_delay(1000); // 每次延时 1 秒
 	}
 }
@@ -77,7 +74,7 @@ int __fastcall hooked_ds_capture_start(void* ptr_this, void* edx) {
 	msg_pass(L"DS capture start!", status_start, 0);
 	Sleep(50);
 
-	countdown_delay(cfg.pause_seconds, cfg.countdown_text);
+	countdown_delay(cfg.pause_seconds);
 
 	msg_pass(L"watching", status_watching, 0);
 	int ret = orig_ds_capture_start(ptr_this, edx);
@@ -97,7 +94,7 @@ bool __fastcall hooked_mf_capture_start(void* ptr_this, void* edx) {
 
 	Sleep(50);
 
-	countdown_delay(cfg.pause_seconds, cfg.countdown_text);
+	countdown_delay(cfg.pause_seconds);
 
 	msg_pass(L"watching", status_watching, 0);
 
