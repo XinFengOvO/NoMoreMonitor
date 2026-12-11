@@ -13,7 +13,7 @@ extern "C" {
  * 配置文件为与可执行文件同目录的 NoMoreMonitor.ini。
  * 宿主程序(NoMoreMonitor.exe) 与注入 DLL(NoMoreMonitor_Dll.dll) 位于同一目录，
  * 二者都通过本模块读取同一份配置：
- *   - EXE 读取 OSD 文字/颜色、气泡通知、图片、控制台文字；
+ *   - EXE 读取 OSD 大字/颜色、桌面通知弹窗、图片、控制台文字；
  *   - DLL 读取 暂停秒数(pause_seconds) 与 倒计时文字(countdown_text)。
  */
 
@@ -47,7 +47,7 @@ typedef struct AppConfig {
     COLORREF stop_color;
     COLORREF log_color;
 
-    /* ---- 气泡通知 + 托盘 ---- */
+    /* ---- 桌面通知弹窗 + 托盘 ---- */
     wchar_t  start_title[64];
     wchar_t  start_body[256];
     wchar_t  watching_title[64];
