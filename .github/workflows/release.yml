@@ -27,7 +27,11 @@ jobs:
           install: mingw-w64-i686-gcc
 
       - name: 拉取 MinHook 源码
-        run: git clone --depth 1 https://github.com/TsudaKageyu/minhook.git minhook
+        uses: actions/checkout@v4
+        with:
+          repository: TsudaKageyu/minhook
+          path: minhook
+          ref: v1.3.4
 
       - name: 编译 EXE 与 DLL
         run: |
