@@ -21,6 +21,8 @@ struct AppConfig;
 void notice_preview_toast(const struct AppConfig* config);
 /* 防截屏对比：同时弹出“未开启/已开启防截屏”两张通知，便于截屏验证 */
 void notice_preview_capture_test(const struct AppConfig* config);
+/* 弹窗位置实时预览：enable=true 显示/更新常驻预览弹窗；false 收回 */
+void notice_preview_position(const struct AppConfig* config, bool enable);
 void notice_cleanup_tray(void);
 void notice_refresh_osd(void);   /* 立即按当前状态/配置重绘 OSD */
 

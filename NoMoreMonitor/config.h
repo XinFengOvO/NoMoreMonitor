@@ -40,6 +40,8 @@ typedef struct AppConfig {
     COLORREF toast_bg_color;        /* Toast 背景色（默认淡黄） */
     COLORREF toast_accent_color;    /* Toast 边框颜色（默认金色） */
     wchar_t  toast_image[MAX_PATH]; /* Toast 左侧小图，空串=默认警告图标 */
+    int      toast_pos_x;           /* 弹窗水平位置 0~100（0 最左，100 最右，默认 100） */
+    int      toast_pos_y;           /* 弹窗垂直位置 0~100（0 最上，100 最下，默认 0） */
 
     /* ---- 图片路径(空串表示不显示) ---- */
     wchar_t  start_image[MAX_PATH];

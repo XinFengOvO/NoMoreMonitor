@@ -112,6 +112,8 @@ void config_defaults(AppConfig* c) {
     c->toast_bg_color     = RGB(255, 243, 205);   /* 淡暖黄底 #FFF3CD（参考图实测） */
     c->toast_accent_color = RGB(255, 193, 7);     /* 明亮金黄边框 #FFC107（参考图实测） */
     c->toast_image[0]     = L'\0';   /* 空串 = 默认金色警告三角图标 */
+    c->toast_pos_x        = 100;     /* 默认贴右上角 */
+    c->toast_pos_y        = 0;
 
     c->start_image[0] = L'\0';
     c->watching_image[0] = L'\0';
@@ -256,6 +258,16 @@ static void apply_key(AppConfig* c, const wchar_t* sec, const wchar_t* key, cons
         else if (wcscmp(key, L"toast_bg_color") == 0) c->toast_bg_color = hex_to_color(val);
         else if (wcscmp(key, L"toast_accent_color") == 0) c->toast_accent_color = hex_to_color(val);
         else if (wcscmp(key, L"toast_image") == 0) set_str_field(c->toast_image, _countof(c->toast_image), val);
+        else if (wcscmp(key, L"toast_pos_x") == 0) {
+            c->toast_pos_x = _wtoi(val);
+            if (c->toast_pos_x < 0) c->toast_pos_x = 0;
+            if (c->toast_pos_x > 100) c->toast_pos_x = 100;
+        }
+        else if (wcscmp(key, L"toast_pos_y") == 0) {
+            c->toast_pos_y = _wtoi(val);
+            if (c->toast_pos_y < 0) c->toast_pos_y = 0;
+            if (c->toast_pos_y > 100) c->toast_pos_y = 100;
+        }
     }
     else if (wcscmp(sec, L"image") == 0) {
         if (wcscmp(key, L"start_image") == 0) set_str_field(c->start_image, _countof(c->start_image), val);
@@ -367,6 +379,8 @@ bool config_save(const AppConfig* c, HMODULE mod) {
     color_to_hex(c->toast_accent_color, tmp, _countof(tmp));
     buf_append(buf, _countof(buf), &pos, L"toast_accent_color=%s\r\n", tmp);
     buf_append(buf, _countof(buf), &pos, L"toast_image=%s\r\n", c->toast_image);
+    buf_append(buf, _countof(buf), &pos, L"toast_pos_x=%d\r\n", c->toast_pos_x);
+    buf_append(buf, _countof(buf), &pos, L"toast_pos_y=%d\r\n", c->toast_pos_y);
     buf_append(buf, _countof(buf), &pos, L"\r\n");
 
     buf_append(buf, _countof(buf), &pos, L"[image]\r\n");

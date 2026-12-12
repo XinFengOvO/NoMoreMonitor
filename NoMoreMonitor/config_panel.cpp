@@ -40,6 +40,10 @@ enum {
     IDC_TOAST_DURATION,
     IDC_TOAST_IMAGE,
     IDC_TOAST_IMAGE_BROWSE,
+    IDC_TOAST_POS_X,
+    IDC_TOAST_POS_Y,
+    IDC_TOAST_POS_X_LBL,
+    IDC_TOAST_POS_Y_LBL,
 
     IDC_START_IMAGE,
     IDC_START_IMAGE_BROWSE,
@@ -285,6 +289,14 @@ static LRESULT CALLBACK PreviewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 }
 
 /* ---------- 读写控件 ---------- */
+static void update_pos_labels(PanelData* pd) {
+    wchar_t buf[32];
+    swprintf_s(buf, L"%d%%", pd->work.toast_pos_x);
+    SetDlgItemTextW(pd->hContent, IDC_TOAST_POS_X_LBL, buf);
+    swprintf_s(buf, L"%d%%", pd->work.toast_pos_y);
+    SetDlgItemTextW(pd->hContent, IDC_TOAST_POS_Y_LBL, buf);
+}
+
 static void write_controls(PanelData* pd) {
     HWND c = pd->hContent;
     wchar_t buf[64];
@@ -294,6 +306,10 @@ static void write_controls(PanelData* pd) {
     swprintf_s(buf, L"%d", pd->work.toast_duration_ms);
     SetDlgItemTextW(c, IDC_TOAST_DURATION, buf);
     SetDlgItemTextW(c, IDC_TOAST_IMAGE, pd->work.toast_image);
+
+    SendDlgItemMessageW(c, IDC_TOAST_POS_X, TBM_SETPOS, TRUE, pd->work.toast_pos_x);
+    SendDlgItemMessageW(c, IDC_TOAST_POS_Y, TBM_SETPOS, TRUE, pd->work.toast_pos_y);
+    update_pos_labels(pd);
 
     SendDlgItemMessageW(c, IDC_CHK_ADVANCED, BM_SETCHECK, pd->advanced ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(c, IDC_CHK_AUTO_START, BM_SETCHECK, pd->work.auto_start ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -354,6 +370,9 @@ static void read_controls(PanelData* pd) {
     if (!translated || pd->work.toast_duration_ms < 500) pd->work.toast_duration_ms = 500;
     if (pd->work.toast_duration_ms > 60000) pd->work.toast_duration_ms = 60000;
     GetDlgItemTextW(c, IDC_TOAST_IMAGE, pd->work.toast_image, _countof(pd->work.toast_image));
+
+    pd->work.toast_pos_x = (int)SendDlgItemMessageW(c, IDC_TOAST_POS_X, TBM_GETPOS, 0, 0);
+    pd->work.toast_pos_y = (int)SendDlgItemMessageW(c, IDC_TOAST_POS_Y, TBM_GETPOS, 0, 0);
 
     if (pd->advanced) {
         pd->work.show_image = (SendDlgItemMessageW(c, IDC_CHK_SHOW_IMAGE, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -525,6 +544,30 @@ static void build_content(PanelData* pd) {
     y = add_edit_row(pd, L"停留时长（毫秒）", IDC_TOAST_DURATION, L"5000", y, ES_NUMBER);
     make_hint(pd->hContent, L"范围 500～60000 毫秒，鼠标悬停暂停计时，点击关闭通知。", LX, y, pd->hFont);
     y += 26;
+    {
+        make_label(pd->hContent, L"水平位置", LX, y, pd->hFont);
+        HWND sx = make_ctl(pd->hContent, TRACKBAR_CLASSW, L"",
+                           WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+                           LX + LABEL_W, y, 220, 28, IDC_TOAST_POS_X, pd->hFont);
+        SendMessageW(sx, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+        SendMessageW(sx, TBM_SETTICFREQ, 10, 0);
+        SendMessageW(sx, TBM_SETPOS, TRUE, pd->work.toast_pos_x);
+        make_ctl(pd->hContent, L"STATIC", L"", 0, LX + LABEL_W + 232, y + 4, 80, 20, IDC_TOAST_POS_X_LBL, pd->hFont);
+        y += ROW_H + GAP;
+
+        make_label(pd->hContent, L"垂直位置", LX, y, pd->hFont);
+        HWND sy = make_ctl(pd->hContent, TRACKBAR_CLASSW, L"",
+                           WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+                           LX + LABEL_W, y, 220, 28, IDC_TOAST_POS_Y, pd->hFont);
+        SendMessageW(sy, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+        SendMessageW(sy, TBM_SETTICFREQ, 10, 0);
+        SendMessageW(sy, TBM_SETPOS, TRUE, pd->work.toast_pos_y);
+        make_ctl(pd->hContent, L"STATIC", L"", 0, LX + LABEL_W + 232, y + 4, 80, 20, IDC_TOAST_POS_Y_LBL, pd->hFont);
+        y += ROW_H + GAP;
+
+        make_hint(pd->hContent, L"拖动滑块时弹窗会实时移动并常驻，保存后记住该位置；100%/0% 为右上角。", LX, y, pd->hFont);
+        y += 26;
+    }
     make_label(pd->hContent, L"通知背景色", LX, y, pd->hFont);
     make_swatch(pd->hContent, IDC_COLOR_TOAST_BG, LX + LABEL_W, y, pd->hFont);
     make_label(pd->hContent, L"边框颜色", LX + LABEL_W + 80, y, pd->hFont);
@@ -849,6 +892,15 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             SetDlgItemTextW(pd->hContent, IDC_IMAGE_SCALE_LBL, buf);
             return 0;
         }
+        if (bar == GetDlgItem(pd->hContent, IDC_TOAST_POS_X) ||
+            bar == GetDlgItem(pd->hContent, IDC_TOAST_POS_Y)) {
+            /* 拖动即让弹窗跟随移动并常驻，保存后写入 ini */
+            pd->work.toast_pos_x = (int)SendDlgItemMessageW(pd->hContent, IDC_TOAST_POS_X, TBM_GETPOS, 0, 0);
+            pd->work.toast_pos_y = (int)SendDlgItemMessageW(pd->hContent, IDC_TOAST_POS_Y, TBM_GETPOS, 0, 0);
+            update_pos_labels(pd);
+            notice_preview_position(&pd->work, true);
+            return 0;
+        }
         break;
     }
 
@@ -881,6 +933,8 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
 
     case WM_DESTROY: {
+        /* 关闭面板（保存或取消）时收回位置预览弹窗 */
+        notice_preview_position(NULL, false);
         if (pd) {
             for (int i = 0; i < 2; i++) {
                 if (pd->swatchBrush[i]) DeleteObject(pd->swatchBrush[i]);

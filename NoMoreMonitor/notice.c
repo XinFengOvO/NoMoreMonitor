@@ -20,10 +20,12 @@ int current_ui_state = status_waiting;
 #define TOAST_TIMER_OUT   5      /* 向右淡出动画 */
 #define TOAST_SLIDE_MS    420    /* 弹出动画时长(ms) */
 #define TOAST_OUT_MS      300    /* 收回动画时长(ms) */
+#define TOAST_OUT_FAST_MS 170    /* 被新弹窗挤掉时的快速收回时长(ms) */
 #define TOAST_ANIM_TICK   12     /* 动画刷新间隔(ms)，真实位移由 GetTickCount 精确驱动 */
 
 #define TOAST_TIMER_MOVE  6
 #define TOAST_MOVE_MS     180
+#define TOAST_STACK_GAP   12     /* 两个弹窗之间的纵向间距 */
 
 /* 防截屏：WDA_EXCLUDEFROMCAPTURE 需 Win10 2004+，旧系统回退 WDA_MONITOR */
 #ifndef WDA_NONE
@@ -49,6 +51,7 @@ typedef struct Toast {
     int target_y;
     DWORD anim_t0;
     DWORD move_t0;
+    DWORD dismiss_ms;           /* 本次收回动画时长 */
     unsigned char start_alpha;
     unsigned char alpha;
     int state;                  /* 0 隐藏 1 弹出中 2 停留 3 收回中 */
@@ -56,13 +59,15 @@ typedef struct Toast {
     bool hover;
     bool close_hover;
     bool protect_capture;       /* 是否排除在截屏/录屏之外 */
+    bool persistent;            /* 常驻预览：不倒计时、不自动收回 */
     ULONGLONG life_t0;
     ULONGLONG life_remain;
     ULONGLONG life_total;
     ULONGLONG sequence;
 } Toast;
 
-static Toast s_toasts[2] = { 0 };
+/* 三个槽位：最多两个可见（入场/停留），第三个可容纳正在快速收回的旧弹窗 */
+static Toast s_toasts[3] = { 0 };
 static ULONGLONG s_toast_sequence = 0;
 
 static ULONGLONG toast_remaining(const Toast* toast) {
@@ -93,6 +98,7 @@ static void toast_hide(Toast* toast) {
     toast->moving = false;
     toast->hover = false;
     toast->close_hover = false;
+    toast->persistent = false;
     if (toast->hwnd) {
         TRACKMOUSEEVENT tme = { sizeof(tme), TME_CANCEL | TME_LEAVE, toast->hwnd, 0 };
         TrackMouseEvent(&tme);
@@ -102,16 +108,17 @@ static void toast_hide(Toast* toast) {
     toast->card = NULL;
 }
 
-/* 按通知序号排列，纵向移动不改变横向动画和剩余时长。 */
+/* 按通知序号排列，纵向移动不改变横向动画和剩余时长。收回中的弹窗不参与堆叠。 */
 static void toast_reflow(void) {
     for (int i = 0; i < (int)_countof(s_toasts); ++i) {
         Toast* toast = &s_toasts[i];
-        if (toast->state == 0) continue;
+        if (toast->state != 1 && toast->state != 2) continue;
         int rank = 0;
         for (int j = 0; j < (int)_countof(s_toasts); ++j) {
-            if (s_toasts[j].state != 0 && s_toasts[j].sequence > toast->sequence) ++rank;
+            if ((s_toasts[j].state == 1 || s_toasts[j].state == 2) &&
+                s_toasts[j].sequence > toast->sequence) ++rank;
         }
-        int target_y = toast->top_y + rank * (TOAST_H + 12);
+        int target_y = toast->top_y + rank * (TOAST_H + TOAST_STACK_GAP);
         if (toast->target_y == target_y) continue;
         toast->start_y = toast->y;
         toast->target_y = target_y;
@@ -134,13 +141,51 @@ static void toast_cleanup(void) {
     toast_cache_clear();
 }
 
-/* 计算停留终点与屏幕右边缘外隐藏坐标（扣除阴影留白，使卡片视觉边缘距屏幕恰好 TOAST_EDGE_MARGIN） */
-static void toast_calc_positions(int* final_x, int* final_y, int* off_x) {
+/* 按配置的百分比位置计算停留终点；扣除阴影留白，使卡片视觉边缘距工作区恰好 TOAST_EDGE_MARGIN。
+   toast_pos_x/y 为 0~100，100/0 即原来的右上角贴边。 */
+static void toast_calc_positions(const AppConfig* cfg, int* final_x, int* final_y, int* off_x) {
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    *final_x = wa.right - TOAST_EDGE_MARGIN - TOAST_W - TOAST_PAD_L;
-    *final_y = wa.top + TOAST_EDGE_MARGIN - TOAST_PAD_T;
-    *off_x   = wa.right + 12 - TOAST_PAD_L;
+
+    int px = cfg ? cfg->toast_pos_x : 100;
+    int py = cfg ? cfg->toast_pos_y : 0;
+    if (px < 0) px = 0;
+    if (px > 100) px = 100;
+    if (py < 0) py = 0;
+    if (py > 100) py = 100;
+
+    /* 预留两张弹窗堆叠所需的高度，避免贴底时第二张跑出屏幕 */
+    int span_x = (wa.right - wa.left) - TOAST_W - TOAST_EDGE_MARGIN * 2;
+    int span_y = (wa.bottom - wa.top) - (TOAST_H * 2 + TOAST_STACK_GAP) - TOAST_EDGE_MARGIN * 2;
+    if (span_x < 0) span_x = 0;
+    if (span_y < 0) span_y = 0;
+
+    *final_x = wa.left + TOAST_EDGE_MARGIN + span_x * px / 100 - TOAST_PAD_L;
+    *final_y = wa.top + TOAST_EDGE_MARGIN + span_y * py / 100 - TOAST_PAD_T;
+
+    /* 从近侧屏幕边缘滑入/收回，避免跨屏长距离飞行 */
+    *off_x = (px >= 50) ? (wa.right + 12 - TOAST_PAD_L)
+                        : (wa.left - 12 - TOAST_W - TOAST_PAD_L);
+}
+
+/* 位置设置变化时重新布局所有可见弹窗：横向立即跟随，纵向平滑过渡 */
+static void toast_apply_layout(const AppConfig* cfg) {
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        Toast* toast = &s_toasts[i];
+        if (toast->state == 0) continue;
+        int final_x = 0, final_y = 0, off_x = 0;
+        toast_calc_positions(cfg, &final_x, &final_y, &off_x);
+        toast->final_x = final_x;
+        toast->top_y = final_y;
+        toast->off_x = off_x;
+        if (toast->state == 2) toast->x = final_x;
+    }
+    toast_reflow();
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        Toast* toast = &s_toasts[i];
+        if (toast->state == 0) continue;
+        toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
+    }
 }
 
 static void toast_start_life_timer(Toast* toast) {
@@ -150,17 +195,24 @@ static void toast_start_life_timer(Toast* toast) {
     }
 }
 
-/* 退出动画：单调向右加速滑出屏幕边缘并平滑淡出 */
-static void toast_dismiss(Toast* toast) {
+/* 退出动画：单调向右加速滑出屏幕边缘并平滑淡出。ms 决定快慢（被挤掉时更短） */
+static void toast_dismiss_ex(Toast* toast, DWORD ms) {
     if (!toast->hwnd || toast->state == 0 || toast->state == 3) return;
     toast->life_remain = toast_remaining(toast);
     KillTimer(toast->hwnd, TOAST_TIMER_LIFE);
     KillTimer(toast->hwnd, TOAST_TIMER_SLIDE);
+    KillTimer(toast->hwnd, TOAST_TIMER_MOVE);
+    toast->moving = false;
     toast->start_x = toast->x;
     toast->start_alpha = toast->alpha;
+    toast->dismiss_ms = ms > 0 ? ms : TOAST_OUT_MS;
     toast->anim_t0 = GetTickCount();
     toast->state = 3;
     SetTimer(toast->hwnd, TOAST_TIMER_OUT, TOAST_ANIM_TICK, NULL);
+}
+
+static void toast_dismiss(Toast* toast) {
+    toast_dismiss_ex(toast, TOAST_OUT_MS);
 }
 
 /* 弹簧过冲曲线 easeOutBack(s=1.18)：快速从屏幕右侧滑入，轻微越过终点约 7px 后柔和回落定格 */
@@ -248,14 +300,15 @@ static LRESULT CALLBACK toast_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case TOAST_TIMER_LIFE:
-            if (toast->state != 2 || toast->hover) return 0;
+            if (toast->state != 2 || toast->hover || toast->persistent) return 0;
             toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
             if (toast_remaining(toast) == 0) toast_dismiss(toast);
             return 0;
         case TOAST_TIMER_OUT: {
             if (toast->state != 3) return 0;
+            DWORD dur = toast->dismiss_ms > 0 ? toast->dismiss_ms : TOAST_OUT_MS;
             DWORD elapsed = GetTickCount() - toast->anim_t0;
-            float p = (float)elapsed / (float)TOAST_OUT_MS;
+            float p = (float)elapsed / (float)dur;
             if (p >= 1.0f) {
                 toast_hide(toast);
                 toast_reflow();
@@ -333,37 +386,75 @@ static void toast_apply_capture_affinity(Toast* toast) {
     }
 }
 
-static void toast_show(const AppConfig* config, const wchar_t* title, const wchar_t* body,
-                       bool protect_capture) {
-    ToastCard* card = toast_prepare_card(config, title ? title : L"", body ? body : L"");
-    if (!card) return;
+/* 当前可见（入场/停留）的弹窗数量，收回中的不计数 */
+static int toast_visible_count(void) {
+    int n = 0;
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        if (s_toasts[i].state == 1 || s_toasts[i].state == 2) ++n;
+    }
+    return n;
+}
 
-    Toast* toast = &s_toasts[0];
+static Toast* toast_oldest_visible(void) {
+    Toast* oldest = NULL;
+    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+        Toast* t = &s_toasts[i];
+        if (t->state != 1 && t->state != 2) continue;
+        if (!oldest || t->sequence < oldest->sequence) oldest = t;
+    }
+    return oldest;
+}
+
+static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wchar_t* body,
+                         bool protect_capture, bool persistent) {
+    ToastCard* card = toast_prepare_card(config, title ? title : L"", body ? body : L"");
+    if (!card) return NULL;
+
+    /* 选槽：优先空闲槽位；没有空闲槽时回收最早的一个（通常是刚收回完的） */
+    Toast* toast = NULL;
     for (int i = 0; i < (int)_countof(s_toasts); ++i) {
         if (s_toasts[i].state == 0) {
             toast = &s_toasts[i];
             break;
         }
-        if (s_toasts[i].sequence < toast->sequence) toast = &s_toasts[i];
+    }
+    if (!toast) {
+        toast = &s_toasts[0];
+        for (int i = 0; i < (int)_countof(s_toasts); ++i) {
+            if (s_toasts[i].sequence < toast->sequence) toast = &s_toasts[i];
+        }
     }
     if (!toast_ensure_window(toast)) {
         toast_release_card(card);
-        return;
+        return NULL;
     }
 
-    /* 已满时先隐藏最旧的一窗，再显示新通知，退场窗口也占用名额。 */
+    /* 已有两个可见弹窗时，最旧的一个走一遍快速收回动画，而不是瞬间消失 */
+    Toast* oldest = toast_oldest_visible();
+    if (toast_visible_count() >= 2 && oldest && oldest != toast) {
+        toast_dismiss_ex(oldest, TOAST_OUT_FAST_MS);
+    }
+
     toast_hide(toast);
     toast->card = card;
     toast->protect_capture = protect_capture;
+    toast->persistent = persistent;
     toast_apply_capture_affinity(toast);
-    toast_calc_positions(&toast->final_x, &toast->top_y, &toast->off_x);
+    toast_calc_positions(config, &toast->final_x, &toast->top_y, &toast->off_x);
     toast->start_x = toast->off_x;
     toast->y = toast->top_y;
     toast->start_y = toast->y;
     toast->target_y = toast->y;
     toast->start_alpha = 0;
-    toast->life_total = config->toast_duration_ms > 0 ? (ULONGLONG)config->toast_duration_ms : 1;
-    toast->life_remain = toast->life_total;
+    if (persistent) {
+        /* 常驻预览：没有倒计时，进度条留空 */
+        toast->life_total = 0;
+        toast->life_remain = 0;
+    }
+    else {
+        toast->life_total = config->toast_duration_ms > 0 ? (ULONGLONG)config->toast_duration_ms : 1;
+        toast->life_remain = toast->life_total;
+    }
     toast->life_t0 = 0;
     toast->sequence = ++s_toast_sequence;
     toast->anim_t0 = GetTickCount();
@@ -373,6 +464,7 @@ static void toast_show(const AppConfig* config, const wchar_t* title, const wcha
     toast_present_frame(toast, toast->start_x, toast->start_alpha, false);
     ShowWindow(toast->hwnd, SW_SHOWNOACTIVATE);
     SetTimer(toast->hwnd, TOAST_TIMER_SLIDE, TOAST_ANIM_TICK, NULL);
+    return toast;
 }
 
 /* 托盘右键菜单项(固定文字，不进配置) */
@@ -402,7 +494,7 @@ void notice_refresh_osd(void) {
 void send_toast_notification(const wchar_t* title, const wchar_t* text) {
     /* 桌面 Toast 弹窗：右上角置顶滑入、停留时长可配置、无任何提示音；
        也不再走系统通知中心/托盘气泡（会带系统提示音且可能被专注助手吞掉） */
-    toast_show(&g_config, title, text, true);
+    toast_show(&g_config, title, text, true, false);
 }
 
 static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* source) {
@@ -412,7 +504,30 @@ static void toast_show_event(const AppConfig* config, const wchar_t* title, cons
     (void)source;
     swprintf_s(body, _countof(body), L"%02d:%02d:%02d",
                now.wHour, now.wMinute, now.wSecond);
-    toast_show(config, title, body, true);
+    toast_show(config, title, body, true, false);
+}
+
+static Toast* s_preview_toast = NULL;
+
+/* 设置面板实时预览：enable=true 保证有一张常驻弹窗并按 config 位置摆放；
+   enable=false 收回预览（保存/取消面板时调用）。 */
+void notice_preview_position(const AppConfig* config, bool enable) {
+    if (enable) {
+        if (!config) return;
+        if (!s_preview_toast || s_preview_toast->state == 0 || s_preview_toast->state == 3) {
+            s_preview_toast = toast_show(config, L"弹窗位置预览", L"调整位置后保存即可记住", true, true);
+        }
+        else {
+            toast_apply_layout(config);
+        }
+        return;
+    }
+    if (s_preview_toast) {
+        /* 面板关闭后消息循环即退出，动画会卡住，这里直接隐藏 */
+        toast_hide(s_preview_toast);
+        toast_reflow();
+        s_preview_toast = NULL;
+    }
 }
 
 void notice_preview_toast(const AppConfig* config) {
@@ -426,8 +541,8 @@ void notice_preview_capture_test(const AppConfig* config) {
     swprintf_s(body, _countof(body), L"%02d:%02d:%02d",
                now.wHour, now.wMinute, now.wSecond);
     /* 同时弹一关一开两张：新窗置顶，截屏里只会留下“未开启防截屏”那张 */
-    toast_show(config, L"未开启防截屏", body, false);
-    toast_show(config, L"已开启防截屏", body, true);
+    toast_show(config, L"未开启防截屏", body, false, false);
+    toast_show(config, L"已开启防截屏", body, true, false);
 }
 
 static void show_tray_menu(void) {
