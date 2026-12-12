@@ -4,6 +4,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v1.5.1] - 2026-12-12
+
+### 修复
+
+* 托盘图标鼠标滑过就弹出菜单：托盘回调从 `NOTIFYICON_VERSION_4` 改回 `NOTIFYICON_VERSION`（v3），只有左/右键抬起才弹出菜单。
+
 ## [v1.5] - 2026-12-11
 
 ### 移除
