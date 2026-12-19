@@ -197,6 +197,14 @@ struct ToastCard {
     HBITMAP frame_bitmap;
     DWORD* frame_pixels;
     DWORD progress_color;
+    int card_w;
+    int card_h;
+    int win_w;
+    int win_h;
+    int close_x;
+    int close_y;
+    int close_size;
+    REAL scale;
 };
 
 void toast_release_card(ToastCard* card) {
@@ -304,11 +312,56 @@ static void draw_warning_icon(Graphics* g, REAL cx, REAL cy) {
     g->FillEllipse(&dot, cx - 1.3f, cy + 4.0f, 2.6f, 2.6f);
 }
 
-static const Rect toast_close_rect(TOAST_PAD_L + TOAST_W - 30 - 14,
-                                   TOAST_PAD_T + TOAST_H / 2 - 15, 30, 30);
+/* 弹窗缩放系数：配置 70~150%，100 = 1080p 基准 */
+static REAL toast_scale_of(const AppConfig* cfg) {
+    int pct = cfg ? cfg->toast_scale : 100;
+    if (pct < 70) pct = 70;
+    if (pct > 150) pct = 150;
+    return (REAL)pct / 100.0f;
+}
 
-bool toast_hit_close(int cx, int cy) {
-    return toast_close_rect.Contains(cx, cy);
+bool toast_hit_close(const ToastCard* card, int cx, int cy) {
+    if (!card) return false;
+    Rect r(card->close_x, card->close_y, card->close_size, card->close_size);
+    return r.Contains(cx, cy);
+}
+
+void toast_card_size(const ToastCard* card, int* win_w, int* win_h, int* card_w, int* card_h) {
+    if (win_w) *win_w = card ? card->win_w : TOAST_WIN_W;
+    if (win_h) *win_h = card ? card->win_h : TOAST_WIN_H;
+    if (card_w) *card_w = card ? card->card_w : TOAST_W;
+    if (card_h) *card_h = card ? card->card_h : TOAST_H;
+}
+
+void toast_expected_size(const AppConfig* cfg, int* card_w, int* card_h) {
+    REAL s = toast_scale_of(cfg);
+    if (card_w) *card_w = (int)((REAL)TOAST_W * s + 0.5f);
+    if (card_h) *card_h = (int)((REAL)TOAST_H * s + 0.5f);
+}
+
+/* Windows 10 非分层窗口：直接按像素拷贝卡片，再补上进度条（无阴影留白可见，窗口已按圆角裁剪） */
+void toast_paint(ToastCard* card, HDC dc, bool close_hover, float remaining) {
+    if (!card || !dc) return;
+    BitBlt(dc, 0, 0, card->win_w, card->win_h,
+           card->card_dc[close_hover ? 1 : 0], 0, 0, SRCCOPY);
+    if (remaining <= 0.0f) return;
+
+    const REAL s = card->scale > 0.0f ? card->scale : 1.0f;
+    const int inset = (int)(10.0f * s + 0.5f);
+    const int left = TOAST_PAD_L + inset;
+    const int width = card->card_w - inset * 2;
+    const int filled = (int)(width * (remaining > 1.0f ? 1.0f : remaining) + 0.5f);
+    const int top = TOAST_PAD_T + card->card_h - (int)(6.0f * s + 0.5f);
+    const int bottom = TOAST_PAD_T + card->card_h - (int)(3.0f * s + 0.5f);
+    if (filled <= 0 || bottom <= top) return;
+
+    COLORREF c = RGB((card->progress_color >> 16) & 0xFF,
+                     (card->progress_color >> 8) & 0xFF,
+                     card->progress_color & 0xFF);
+    RECT rc = { left, top, left + filled, bottom };
+    HBRUSH br = CreateSolidBrush(c);
+    FillRect(dc, &rc, br);
+    DeleteObject(br);
 }
 
 /*
@@ -320,7 +373,13 @@ bool toast_hit_close(int cx, int cy) {
 static HBITMAP render_toast_card(const AppConfig* cfg,
                                 const wchar_t* title, const wchar_t* body, bool close_hover) {
 
-    Bitmap bmp(TOAST_WIN_W, TOAST_WIN_H, PixelFormat32bppPARGB);
+    const REAL s = toast_scale_of(cfg);
+    const int card_w = (int)((REAL)TOAST_W * s + 0.5f);
+    const int card_h = (int)((REAL)TOAST_H * s + 0.5f);
+    const int win_w = card_w + TOAST_PAD_L + TOAST_PAD_R;
+    const int win_h = card_h + TOAST_PAD_T + TOAST_PAD_B;
+
+    Bitmap bmp(win_w, win_h, PixelFormat32bppPARGB);
     Graphics g(&bmp);
     g.SetCompositingMode(CompositingModeSourceOver);
     g.SetSmoothingMode(SmoothingModeHighQuality);
@@ -330,9 +389,9 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
 
     const REAL px = (REAL)TOAST_PAD_L;
     const REAL py = (REAL)TOAST_PAD_T;
-    const REAL pw = (REAL)TOAST_W;
-    const REAL ph = (REAL)TOAST_H;
-    const REAL rad = 10.0f;   /* 真实圆角半径 10px（按 1080p 视觉比例） */
+    const REAL pw = (REAL)card_w;
+    const REAL ph = (REAL)card_h;
+    const REAL rad = 10.0f * s;   /* 圆角随缩放同步 */
 
     const COLORREF bg     = cfg->toast_bg_color;
     const COLORREF border = cfg->toast_accent_color;
@@ -347,8 +406,9 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
             { 1.0f, 0.0f, 16 },
         };
         for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); ++i) {
-            REAL ex = layers[i].expand;
-            GraphicsPath* sp = make_round_path(px - ex, py + layers[i].dy - ex * 0.4f,
+            REAL ex = layers[i].expand * s;
+            REAL dy = layers[i].dy * s;
+            GraphicsPath* sp = make_round_path(px - ex, py + dy - ex * 0.4f,
                                                pw + ex * 2.0f, ph + ex * 1.6f, rad + ex);
             SolidBrush sb(Color(layers[i].a, 0, 0, 0));
             g.FillPath(&sb, sp);
@@ -363,7 +423,7 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
         g.FillPath(&fill, fillPath);
         delete fillPath;
 
-        const REAL bw = 2.0f;
+        const REAL bw = 2.0f * s;
         GraphicsPath* borderPath = make_round_path(px + bw * 0.5f, py + bw * 0.5f,
                                                    pw - bw, ph - bw, rad - bw * 0.5f);
         Pen pen(Color(255, GetRValue(border), GetGValue(border), GetBValue(border)), bw);
@@ -378,9 +438,9 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     Color bodyCol  = light_bg ? Color(255, 87, 70, 34) : Color(255, 236, 228, 205);
     Color closeCol = light_bg ? Color(255, 63, 47, 12) : Color(255, 255, 255, 247);
 
-    /* 4. 左侧图标槽位：垂直居中（左内边距 20px，图标 30px） */
-    const REAL side = 30.0f;
-    REAL ix = px + 20.0f;
+    /* 4. 左侧图标槽位：垂直居中（内边距/图标均随缩放） */
+    const REAL side = 30.0f * s;
+    REAL ix = px + 20.0f * s;
     REAL iy = py + (ph - side) * 0.5f;
     bool img_ok = draw_toast_image(&g, cfg->toast_image, ix, iy, side);
     if (!img_ok) draw_warning_icon(&g, ix + side * 0.5f, iy + side * 0.5f);
@@ -390,14 +450,19 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     FontFamily ffFallback(L"Microsoft YaHei");
     const FontFamily* useFF = ff.IsAvailable() ? &ff : &ffFallback;
 
-    const REAL tx = ix + side + 10.0f;
-    const REAL text_max_w = toast_close_rect.X - tx - 2.0f;
+    /* 右侧关闭按钮矩形（随缩放，供文字区与点击热区共用同一套公式） */
+    const REAL close_size = 30.0f * s;
+    const REAL close_x = px + pw - (30.0f + 14.0f) * s;
+    const REAL close_y = py + ph * 0.5f - close_size * 0.5f;
+
+    const REAL tx = ix + side + 10.0f * s;
+    const REAL text_max_w = close_x - tx - 2.0f;
 
     bool has_title = (title && title[0] != L'\0');
     bool has_body  = (body && body[0] != L'\0');
 
-    Font fTitle(useFF, 19.0f, FontStyleBold, UnitPixel);
-    Font fBody(useFF, 15.0f, FontStyleRegular, UnitPixel);
+    Font fTitle(useFF, 19.0f * s, FontStyleBold, UnitPixel);
+    Font fBody(useFF, 15.0f * s, FontStyleRegular, UnitPixel);
 
     StringFormat fmtLine;
     fmtLine.SetAlignment(StringAlignmentNear);
@@ -410,32 +475,33 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     if (has_title) g.MeasureString(title, -1, &fTitle, RectF(0, 0, text_max_w, 40.0f), &fmtLine, &bTitle);
     if (has_body)  g.MeasureString(body,  -1, &fBody,  RectF(0, 0, text_max_w, 40.0f), &fmtLine, &bBody);
 
-    const REAL gap = (has_title && has_body) ? 4.0f : 0.0f;
-    const REAL total_h = (has_title ? 26.0f : 0.0f) + gap + (has_body ? 22.0f : 0.0f);
+    const REAL gap = (has_title && has_body) ? 4.0f * s : 0.0f;
+    const REAL total_h = (has_title ? 26.0f * s : 0.0f) + gap + (has_body ? 22.0f * s : 0.0f);
     REAL cur_y = (REAL)(int)(py + (ph - total_h) * 0.5f - 1.0f);
 
     if (has_title) {
         SolidBrush b(titleCol);
-        RectF layout(tx, cur_y, text_max_w, 28.0f);
+        RectF layout(tx, cur_y, text_max_w, 28.0f * s);
         g.DrawString(title, -1, &fTitle, layout, &fmtLine, &b);
-        cur_y += 26.0f + gap;
+        cur_y += 26.0f * s + gap;
     }
     if (has_body) {
         SolidBrush b(bodyCol);
-        RectF layout(tx, cur_y, text_max_w, 22.0f);
+        RectF layout(tx, cur_y, text_max_w, 22.0f * s);
         g.DrawString(body, -1, &fBody, layout, &fmtLine, &b);
     }
 
     /* 6. 右侧垂直居中的关闭按钮 ×（精确交叉线段绘制，比字体符号更干净锐利，悬停带微底纹） */
     {
-        REAL cx_btn = toast_close_rect.X + toast_close_rect.Width * 0.5f;
-        REAL cy_btn = toast_close_rect.Y + toast_close_rect.Height * 0.5f;
+        RectF close_rect(close_x, close_y, close_size, close_size);
+        REAL cx_btn = close_rect.X + close_rect.Width * 0.5f;
+        REAL cy_btn = close_rect.Y + close_rect.Height * 0.5f;
         if (close_hover) {
             SolidBrush hoverBg(light_bg ? Color(28, 133, 100, 4) : Color(36, 255, 255, 255));
-            g.FillEllipse(&hoverBg, toast_close_rect);
+            g.FillEllipse(&hoverBg, close_rect);
         }
-        REAL arm = 5.2f;   /* × 总宽高约 10px */
-        Pen xPen(closeCol, 2.0f);
+        REAL arm = 5.2f * s;   /* × 总宽高约 10px（基准尺寸） */
+        Pen xPen(closeCol, 2.0f * s);
         xPen.SetStartCap(LineCapRound);
         xPen.SetEndCap(LineCapRound);
         g.DrawLine(&xPen, cx_btn - arm, cy_btn - arm, cx_btn + arm, cy_btn + arm);
@@ -460,10 +526,20 @@ ToastCard* toast_prepare_card(const AppConfig* cfg, const wchar_t* title, const 
             return NULL;
         }
     }
+    REAL s = toast_scale_of(cfg);
+    card->scale = s;
+    card->card_w = (int)((REAL)TOAST_W * s + 0.5f);
+    card->card_h = (int)((REAL)TOAST_H * s + 0.5f);
+    card->win_w = card->card_w + TOAST_PAD_L + TOAST_PAD_R;
+    card->win_h = card->card_h + TOAST_PAD_T + TOAST_PAD_B;
+    card->close_size = (int)(30.0f * s + 0.5f);
+    card->close_x = TOAST_PAD_L + card->card_w - (int)((30.0f + 14.0f) * s + 0.5f);
+    card->close_y = TOAST_PAD_T + card->card_h / 2 - card->close_size / 2;
+
     BITMAPINFO bi = { 0 };
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = TOAST_WIN_W;
-    bi.bmiHeader.biHeight = -TOAST_WIN_H;
+    bi.bmiHeader.biWidth = card->win_w;
+    bi.bmiHeader.biHeight = -card->win_h;
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
@@ -485,20 +561,24 @@ void toast_present(ToastCard* card, HWND hwnd, int x, int y, unsigned char alpha
     if (!hwnd || !card) return;
     if (remaining < 0.0f) remaining = 0.0f;
     if (remaining > 1.0f) remaining = 1.0f;
-    BitBlt(card->frame_dc, 0, 0, TOAST_WIN_W, TOAST_WIN_H,
+    BitBlt(card->frame_dc, 0, 0, card->win_w, card->win_h,
            card->card_dc[close_hover ? 1 : 0], 0, 0, SRCCOPY);
     GdiFlush();
-    const int left = TOAST_PAD_L + 10;
-    const int width = TOAST_W - 20;
+    const REAL s = card->scale > 0.0f ? card->scale : 1.0f;
+    const int inset = (int)(10.0f * s + 0.5f);
+    const int left = TOAST_PAD_L + inset;
+    const int width = card->card_w - inset * 2;
     const int filled = (int)(width * remaining + 0.5f);
-    for (int py = TOAST_PAD_T + TOAST_H - 6; py < TOAST_PAD_T + TOAST_H - 3; ++py) {
+    const int bar_bottom = TOAST_PAD_T + card->card_h - (int)(3.0f * s + 0.5f);
+    const int bar_top = TOAST_PAD_T + card->card_h - (int)(6.0f * s + 0.5f);
+    for (int py = bar_top; py < bar_bottom; ++py) {
         for (int px = 0; px < filled; ++px) {
-            card->frame_pixels[py * TOAST_WIN_W + left + px] = card->progress_color;
+            card->frame_pixels[py * card->win_w + left + px] = card->progress_color;
         }
     }
     POINT src = { 0, 0 };
     POINT dst = { x, y };
-    SIZE size = { TOAST_WIN_W, TOAST_WIN_H };
+    SIZE size = { card->win_w, card->win_h };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
     UpdateLayeredWindow(hwnd, NULL, &dst, &size, card->frame_dc, &src, 0, &blend, ULW_ALPHA);
 }

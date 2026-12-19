@@ -114,6 +114,7 @@ void config_defaults(AppConfig* c) {
     c->toast_image[0]     = L'\0';   /* 空串 = 默认金色警告三角图标 */
     c->toast_pos_x        = 100;     /* 默认贴右上角 */
     c->toast_pos_y        = 0;
+    c->toast_scale        = 100;     /* 弹窗尺寸百分比，100=1080p 基准 */
 
     c->start_image[0] = L'\0';
     c->watching_image[0] = L'\0';
@@ -268,6 +269,11 @@ static void apply_key(AppConfig* c, const wchar_t* sec, const wchar_t* key, cons
             if (c->toast_pos_y < 0) c->toast_pos_y = 0;
             if (c->toast_pos_y > 100) c->toast_pos_y = 100;
         }
+        else if (wcscmp(key, L"toast_scale") == 0) {
+            c->toast_scale = _wtoi(val);
+            if (c->toast_scale < 70) c->toast_scale = 70;
+            if (c->toast_scale > 150) c->toast_scale = 150;
+        }
     }
     else if (wcscmp(sec, L"image") == 0) {
         if (wcscmp(key, L"start_image") == 0) set_str_field(c->start_image, _countof(c->start_image), val);
@@ -381,6 +387,7 @@ bool config_save(const AppConfig* c, HMODULE mod) {
     buf_append(buf, _countof(buf), &pos, L"toast_image=%s\r\n", c->toast_image);
     buf_append(buf, _countof(buf), &pos, L"toast_pos_x=%d\r\n", c->toast_pos_x);
     buf_append(buf, _countof(buf), &pos, L"toast_pos_y=%d\r\n", c->toast_pos_y);
+    buf_append(buf, _countof(buf), &pos, L"toast_scale=%d\r\n", c->toast_scale);
     buf_append(buf, _countof(buf), &pos, L"\r\n");
 
     buf_append(buf, _countof(buf), &pos, L"[image]\r\n");

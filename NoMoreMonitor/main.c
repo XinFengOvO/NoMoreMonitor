@@ -130,6 +130,22 @@ static bool process_is_elevated(void) {
     return elevated;
 }
 
+/* 未处理异常：先把崩溃原因写进日志（异常码 + 出错地址 + 所属模块），再交回系统 */
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
+    DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+    void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : NULL;
+    wchar_t module_path[MAX_PATH] = L"<unknown>";
+    HMODULE mod = NULL;
+    if (addr && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   (LPCWSTR)addr, &mod) && mod) {
+        GetModuleFileNameW(mod, module_path, MAX_PATH);
+    }
+    log_error(L"程序崩溃: 异常码=0x%08lX 地址=%p 模块=%ls", code, addr, module_path);
+    log_shutdown();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int main() {
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
     con_init();
@@ -150,10 +166,11 @@ int main() {
         log_init(log_dir);
     }
     log_info(L"==== NoMoreMonitor 启动 ====");
+    SetUnhandledExceptionFilter(crash_filter);
     log_info(L"配置文件: %ls", g_config.data_dir[0] ? g_config.data_dir : L"(默认目录)");
-    log_info(L"参数: pause=%dms 时长=%dms 位置=(%d%%,%d%%) 图片=%d 缩放=%d%% 控制台=%d",
+    log_info(L"参数: pause=%dms 时长=%dms 位置=(%d%%,%d%%) 尺寸=%d%% 图片=%d 缩放=%d%% 控制台=%d",
              g_config.pause_seconds, g_config.toast_duration_ms,
-             g_config.toast_pos_x, g_config.toast_pos_y,
+             g_config.toast_pos_x, g_config.toast_pos_y, g_config.toast_scale,
              g_config.show_image ? 1 : 0, g_config.image_scale,
              g_config.show_console ? 1 : 0);
 

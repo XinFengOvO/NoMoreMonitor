@@ -42,8 +42,17 @@ void toast_release_card(ToastCard* card);
 /* remaining 为剩余时长比例（0~1），一次提交进度、位置和整窗透明度。 */
 void toast_present(ToastCard* card, HWND hwnd, int x, int y, unsigned char alpha, bool close_hover, float remaining);
 
+/* 卡片尺寸（已经按配置缩放）：card_w/h 为卡片本体，win_w/h 为含阴影留白的窗口尺寸 */
+void toast_card_size(const ToastCard* card, int* win_w, int* win_h, int* card_w, int* card_h);
+
+/* 按配置计算期望的卡片本体尺寸（不创建卡片，用于判断是否需要重建） */
+void toast_expected_size(const AppConfig* cfg, int* card_w, int* card_h);
+
+/* 非分层窗口（Windows 10 路径）绘制：把卡片与进度条画到客户区，(0,0) 为窗口左上角 */
+void toast_paint(ToastCard* card, HDC dc, bool close_hover, float remaining);
+
 /* 判断窗口客户区坐标 (cx, cy) 是否落在右侧 × 关闭按钮热区内 */
-bool toast_hit_close(int cx, int cy);
+bool toast_hit_close(const ToastCard* card, int cx, int cy);
 
 /* 释放 Toast 图片缓存（退出时调用） */
 void toast_cache_clear(void);

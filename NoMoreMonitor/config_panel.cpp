@@ -45,6 +45,8 @@ enum {
     IDC_TOAST_POS_Y,
     IDC_TOAST_POS_X_LBL,
     IDC_TOAST_POS_Y_LBL,
+    IDC_TOAST_SCALE,
+    IDC_TOAST_SCALE_LBL,
 
     IDC_START_IMAGE,
     IDC_START_IMAGE_BROWSE,
@@ -296,6 +298,8 @@ static void update_pos_labels(PanelData* pd) {
     SetDlgItemTextW(pd->hContent, IDC_TOAST_POS_X_LBL, buf);
     swprintf_s(buf, L"%d%%", pd->work.toast_pos_y);
     SetDlgItemTextW(pd->hContent, IDC_TOAST_POS_Y_LBL, buf);
+    swprintf_s(buf, L"%d%%", pd->work.toast_scale);
+    SetDlgItemTextW(pd->hContent, IDC_TOAST_SCALE_LBL, buf);
 }
 
 static void write_controls(PanelData* pd) {
@@ -310,6 +314,7 @@ static void write_controls(PanelData* pd) {
 
     SendDlgItemMessageW(c, IDC_TOAST_POS_X, TBM_SETPOS, TRUE, pd->work.toast_pos_x);
     SendDlgItemMessageW(c, IDC_TOAST_POS_Y, TBM_SETPOS, TRUE, pd->work.toast_pos_y);
+    SendDlgItemMessageW(c, IDC_TOAST_SCALE, TBM_SETPOS, TRUE, pd->work.toast_scale);
     update_pos_labels(pd);
 
     SendDlgItemMessageW(c, IDC_CHK_ADVANCED, BM_SETCHECK, pd->advanced ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -374,6 +379,9 @@ static void read_controls(PanelData* pd) {
 
     pd->work.toast_pos_x = (int)SendDlgItemMessageW(c, IDC_TOAST_POS_X, TBM_GETPOS, 0, 0);
     pd->work.toast_pos_y = (int)SendDlgItemMessageW(c, IDC_TOAST_POS_Y, TBM_GETPOS, 0, 0);
+    pd->work.toast_scale = (int)SendDlgItemMessageW(c, IDC_TOAST_SCALE, TBM_GETPOS, 0, 0);
+    if (pd->work.toast_scale < 70) pd->work.toast_scale = 70;
+    if (pd->work.toast_scale > 150) pd->work.toast_scale = 150;
 
     if (pd->advanced) {
         pd->work.show_image = (SendDlgItemMessageW(c, IDC_CHK_SHOW_IMAGE, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -566,7 +574,17 @@ static void build_content(PanelData* pd) {
         make_ctl(pd->hContent, L"STATIC", L"", 0, LX + LABEL_W + 232, y + 4, 80, 20, IDC_TOAST_POS_Y_LBL, pd->hFont);
         y += ROW_H + GAP;
 
-        make_hint(pd->hContent, L"拖动滑块时弹窗会实时移动并常驻，保存后记住该位置；100%/0% 为右上角。", LX, y, pd->hFont);
+        make_label(pd->hContent, L"弹窗大小", LX, y, pd->hFont);
+        HWND ss = make_ctl(pd->hContent, TRACKBAR_CLASSW, L"",
+                           WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+                           LX + LABEL_W, y, 220, 28, IDC_TOAST_SCALE, pd->hFont);
+        SendMessageW(ss, TBM_SETRANGE, TRUE, MAKELPARAM(70, 150));
+        SendMessageW(ss, TBM_SETTICFREQ, 10, 0);
+        SendMessageW(ss, TBM_SETPOS, TRUE, pd->work.toast_scale);
+        make_ctl(pd->hContent, L"STATIC", L"", 0, LX + LABEL_W + 232, y + 4, 80, 20, IDC_TOAST_SCALE_LBL, pd->hFont);
+        y += ROW_H + GAP;
+
+        make_hint(pd->hContent, L"拖动滑块时弹窗会实时移动/缩放并常驻，保存后记住；大小 70%~150%（100% 为 1080p 基准）。", LX, y, pd->hFont);
         y += 26;
     }
     make_label(pd->hContent, L"通知背景色", LX, y, pd->hFont);
@@ -842,9 +860,10 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     pd->work.advanced_mode = pd->advanced;   /* 记住专业模式开关 */
                     if (config_save(&pd->work, NULL)) {
                         *(pd->target) = pd->work;
-                        log_info(L"设置已保存: 时长=%dms 位置=(%d%%,%d%%) 暂停=%ds 自启=%d",
+                        log_info(L"设置已保存: 时长=%dms 位置=(%d%%,%d%%) 尺寸=%d%% 暂停=%ds 自启=%d",
                                  pd->work.toast_duration_ms, pd->work.toast_pos_x,
-                                 pd->work.toast_pos_y, pd->work.pause_seconds,
+                                 pd->work.toast_pos_y, pd->work.toast_scale,
+                                 pd->work.pause_seconds,
                                  pd->work.auto_start ? 1 : 0);
                         /* 控制台颜色/标题/显隐立即生效，无需重启 */
                         config_apply_console();
@@ -903,6 +922,13 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             /* 拖动即让弹窗跟随移动并常驻，保存后写入 ini */
             pd->work.toast_pos_x = (int)SendDlgItemMessageW(pd->hContent, IDC_TOAST_POS_X, TBM_GETPOS, 0, 0);
             pd->work.toast_pos_y = (int)SendDlgItemMessageW(pd->hContent, IDC_TOAST_POS_Y, TBM_GETPOS, 0, 0);
+            update_pos_labels(pd);
+            notice_preview_position(&pd->work, true);
+            return 0;
+        }
+        if (bar == GetDlgItem(pd->hContent, IDC_TOAST_SCALE)) {
+            /* 尺寸变化由预览内部换卡片原地缩放，不再重建弹窗 */
+            pd->work.toast_scale = (int)SendDlgItemMessageW(pd->hContent, IDC_TOAST_SCALE, TBM_GETPOS, 0, 0);
             update_pos_labels(pd);
             notice_preview_position(&pd->work, true);
             return 0;

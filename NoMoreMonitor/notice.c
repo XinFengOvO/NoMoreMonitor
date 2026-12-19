@@ -42,6 +42,10 @@ int current_ui_state = status_waiting;
 typedef struct Toast {
     HWND hwnd;
     ToastCard* card;
+    int card_w;                 /* 卡片本体尺寸（按缩放配置） */
+    int card_h;
+    int win_w;                  /* 含阴影留白的窗口尺寸 */
+    int win_h;
     int final_x;
     int top_y;
     int off_x;
@@ -60,6 +64,8 @@ typedef struct Toast {
     bool hover;
     bool close_hover;
     bool protect_capture;       /* 是否排除在截屏/录屏之外 */
+    bool aff_ok;                /* 防截屏亲和性是否已设置成功 */
+    int  aff_tries;             /* 已尝试次数（失败会在动画 tick 中重试） */
     bool persistent;            /* 常驻预览：不倒计时、不自动收回 */
     ULONGLONG life_t0;
     ULONGLONG life_remain;
@@ -70,6 +76,28 @@ typedef struct Toast {
 /* 三个槽位：最多两个可见（入场/停留），第三个可容纳正在快速收回的旧弹窗 */
 static Toast s_toasts[3] = { 0 };
 static ULONGLONG s_toast_sequence = 0;
+
+/* Win11 用分层窗口（逐像素 alpha + 阴影）；Win10 分层窗口无法设置防截屏亲和性，
+   因此改用普通窗口 + 圆角区域绘制，视觉上略去阴影但防截屏可生效。 */
+static bool s_layered = true;
+
+static int os_build_number(void) {
+    static int build = -1;
+    if (build < 0) {
+        build = 0;
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll) {
+            typedef LONG (WINAPI* RtlGetVersionFn)(OSVERSIONINFOW*);
+            RtlGetVersionFn fn = (RtlGetVersionFn)GetProcAddress(ntdll, "RtlGetVersion");
+            OSVERSIONINFOW vi = { 0 };
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (fn && fn(&vi) == 0) build = (int)vi.dwBuildNumber;
+        }
+    }
+    return build;
+}
+
+static void toast_apply_capture_affinity(Toast* toast);
 
 static ULONGLONG toast_remaining(const Toast* toast) {
     if (toast->state != 2 || toast->hover) return toast->life_remain;
@@ -87,10 +115,17 @@ static void toast_kill_timers(Toast* toast) {
 
 static void toast_present_frame(Toast* toast, int x, unsigned char alpha, bool close_hover) {
     toast->x = x;
-    toast->alpha = alpha;
+    toast->alpha = s_layered ? alpha : 255;
     toast->close_hover = close_hover;
     float remaining = toast->life_total ? (float)((double)toast_remaining(toast) / toast->life_total) : 0.0f;
-    toast_present(toast->card, toast->hwnd, x, toast->y, alpha, close_hover, remaining);
+    if (s_layered) {
+        toast_present(toast->card, toast->hwnd, x, toast->y, toast->alpha, close_hover, remaining);
+    }
+    else if (toast->hwnd && toast->card) {
+        SetWindowPos(toast->hwnd, NULL, x, toast->y, toast->win_w, toast->win_h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        InvalidateRect(toast->hwnd, NULL, FALSE);
+    }
 }
 
 static void toast_hide(Toast* toast) {
@@ -119,7 +154,9 @@ static void toast_reflow(void) {
             if ((s_toasts[j].state == 1 || s_toasts[j].state == 2) &&
                 s_toasts[j].sequence > toast->sequence) ++rank;
         }
-        int target_y = toast->top_y + rank * (TOAST_H + TOAST_STACK_GAP);
+        /* 第二张的间距按各自卡片高度计算，支持自定义尺寸 */
+        int step = (toast->card_h > 0 ? toast->card_h : TOAST_H) + TOAST_STACK_GAP;
+        int target_y = toast->top_y + rank * step;
         if (toast->target_y == target_y) continue;
         toast->start_y = toast->y;
         toast->target_y = target_y;
@@ -142,9 +179,10 @@ static void toast_cleanup(void) {
     toast_cache_clear();
 }
 
-/* 按配置的百分比位置计算停留终点；扣除阴影留白，使卡片视觉边缘距工作区恰好 TOAST_EDGE_MARGIN。
+/* 按配置的百分比位置计算停留终点（尺寸取该弹窗自己的卡片尺寸，支持自定义大小）。
    toast_pos_x/y 为 0~100，100/0 即原来的右上角贴边。 */
-static void toast_calc_positions(const AppConfig* cfg, int* final_x, int* final_y, int* off_x) {
+static void toast_calc_positions(const Toast* t, const AppConfig* cfg,
+                                 int* final_x, int* final_y, int* off_x) {
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
 
@@ -155,9 +193,12 @@ static void toast_calc_positions(const AppConfig* cfg, int* final_x, int* final_
     if (py < 0) py = 0;
     if (py > 100) py = 100;
 
+    int card_w = (t && t->card_w > 0) ? t->card_w : TOAST_W;
+    int card_h = (t && t->card_h > 0) ? t->card_h : TOAST_H;
+
     /* 预留两张弹窗堆叠所需的高度，避免贴底时第二张跑出屏幕 */
-    int span_x = (wa.right - wa.left) - TOAST_W - TOAST_EDGE_MARGIN * 2;
-    int span_y = (wa.bottom - wa.top) - (TOAST_H * 2 + TOAST_STACK_GAP) - TOAST_EDGE_MARGIN * 2;
+    int span_x = (wa.right - wa.left) - card_w - TOAST_EDGE_MARGIN * 2;
+    int span_y = (wa.bottom - wa.top) - (card_h * 2 + TOAST_STACK_GAP) - TOAST_EDGE_MARGIN * 2;
     if (span_x < 0) span_x = 0;
     if (span_y < 0) span_y = 0;
 
@@ -166,27 +207,7 @@ static void toast_calc_positions(const AppConfig* cfg, int* final_x, int* final_
 
     /* 从近侧屏幕边缘滑入/收回，避免跨屏长距离飞行 */
     *off_x = (px >= 50) ? (wa.right + 12 - TOAST_PAD_L)
-                        : (wa.left - 12 - TOAST_W - TOAST_PAD_L);
-}
-
-/* 位置设置变化时重新布局所有可见弹窗：横向立即跟随，纵向平滑过渡 */
-static void toast_apply_layout(const AppConfig* cfg) {
-    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
-        Toast* toast = &s_toasts[i];
-        if (toast->state == 0) continue;
-        int final_x = 0, final_y = 0, off_x = 0;
-        toast_calc_positions(cfg, &final_x, &final_y, &off_x);
-        toast->final_x = final_x;
-        toast->top_y = final_y;
-        toast->off_x = off_x;
-        if (toast->state == 2) toast->x = final_x;
-    }
-    toast_reflow();
-    for (int i = 0; i < (int)_countof(s_toasts); ++i) {
-        Toast* toast = &s_toasts[i];
-        if (toast->state == 0) continue;
-        toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
-    }
+                        : (wa.left - 12 - card_w - TOAST_PAD_L);
 }
 
 static void toast_start_life_timer(Toast* toast) {
@@ -254,7 +275,7 @@ static LRESULT CALLBACK toast_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 toast_present_frame(toast, toast->x, toast->alpha, toast->close_hover);
             }
         }
-        bool hit_x = toast_hit_close(cx, cy);
+        bool hit_x = toast_hit_close(toast->card, cx, cy);
         if (hit_x != toast->close_hover) {
             toast_present_frame(toast, toast->x, toast->alpha, hit_x);
             SetCursor(LoadCursor(NULL, hit_x ? IDC_HAND : IDC_ARROW));
@@ -272,6 +293,8 @@ static LRESULT CALLBACK toast_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         toast_dismiss(toast);
         return 0;
     case WM_TIMER:
+        /* 首帧可能因 DWM 尚未合成而设置失败，这里持续重试直到成功 */
+        if (!toast->aff_ok && toast->state != 0) toast_apply_capture_affinity(toast);
         switch (wp) {
         case TOAST_TIMER_SLIDE: {
             if (toast->state != 1) return 0;
@@ -341,6 +364,20 @@ static LRESULT CALLBACK toast_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         }
         break;
+    case WM_ERASEBKGND:
+        /* 非分层路径自己整窗重绘，避免闪烁 */
+        if (!s_layered) return 1;
+        break;
+    case WM_PAINT: {
+        if (s_layered || !toast->card) break;
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        float rem = toast->life_total
+                  ? (float)((double)toast_remaining(toast) / (double)toast->life_total) : 0.0f;
+        toast_paint(toast->card, dc, toast->close_hover, rem);
+        EndPaint(h, &ps);
+        return 0;
+    }
     case WM_CLOSE:
         toast_hide(toast);
         toast_reflow();
@@ -365,8 +402,10 @@ static bool toast_ensure_window(Toast* toast) {
 
     /* WM_NCCREATE 绑定实例前保持隐藏状态，创建期间不访问卡片。 */
     toast->state = 0;
+    DWORD ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if (s_layered) ex_style |= WS_EX_LAYERED;
     toast->hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        ex_style,
         TOAST_CLASS_NAME, L"",
         WS_POPUP,
         0, 0, TOAST_WIN_W, TOAST_WIN_H,
@@ -374,51 +413,64 @@ static bool toast_ensure_window(Toast* toast) {
     return toast->hwnd != NULL;
 }
 
+/* 非分层窗口按圆角卡片裁剪（Win10 路径，替代分层窗口的逐像素圆角/阴影） */
+static void toast_apply_region(Toast* toast) {
+    if (!toast->hwnd || s_layered || toast->card_w <= 0) return;
+    int rad = (int)(22.0f * ((float)toast->card_w / (float)TOAST_W) + 0.5f);
+    if (rad < 8) rad = 8;
+    HRGN rgn = CreateRoundRectRgn(TOAST_PAD_L, TOAST_PAD_T,
+                                  TOAST_PAD_L + toast->card_w,
+                                  TOAST_PAD_T + toast->card_h, rad, rad);
+    /* 设置成功后 region 归系统所有，不能再删除 */
+    SetWindowRgn(toast->hwnd, rgn, TRUE);
+}
+
 /* 按窗口设置是否排除在截屏/录屏之外。
-   WDA_EXCLUDEFROMCAPTURE 在 Win10 的镜像/远程捕获里经常失效（远程端仍能看到内容），
-   因此 Win10 一律用 WDA_MONITOR（捕获中呈黑块），Win11 才用排除捕获；远程会话同样用黑块。 */
+   Win11 本地会话用 WDA_EXCLUDEFROMCAPTURE；Win10 / 远程会话 / 调用失败时用 WDA_MONITOR（捕获中黑块）。
+   注意：窗口刚 ShowWindow 时 DWM 可能还没完成合成，此时调用会返回 ERROR_NOT_ENOUGH_MEMORY(8)，
+   因此失败时保留 aff_ok=false，由动画 timer 继续重试。 */
 static void toast_apply_capture_affinity(Toast* toast) {
     if (!toast->hwnd) return;
     if (!toast->protect_capture) {
         SetWindowDisplayAffinity(toast->hwnd, WDA_NONE);
+        toast->aff_ok = true;
         return;
     }
+    if (toast->aff_ok) return;
 
-    static int s_os_build = -1;
-    if (s_os_build < 0) {
-        s_os_build = 0;
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (ntdll) {
-            typedef LONG (WINAPI* RtlGetVersionFn)(OSVERSIONINFOW*);
-            RtlGetVersionFn fn = (RtlGetVersionFn)GetProcAddress(ntdll, "RtlGetVersion");
-            OSVERSIONINFOW vi = { 0 };
-            vi.dwOSVersionInfoSize = sizeof(vi);
-            if (fn && fn(&vi) == 0) s_os_build = (int)vi.dwBuildNumber;
-        }
-    }
-
+    int build = os_build_number();
     bool remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
-    bool win11 = s_os_build >= 22000;
-    BOOL ok = FALSE;
+    bool win11 = build >= 22000;
 
+    BOOL ok = FALSE;
+    const wchar_t* used = L"黑块";
     if (win11 && !remote) {
         ok = SetWindowDisplayAffinity(toast->hwnd, WDA_EXCLUDEFROMCAPTURE);
+        used = L"排除捕获";
     }
     if (!ok) {
-        /* Win10 / 远程会话：黑块，任何捕获方式都拿不到内容 */
         ok = SetWindowDisplayAffinity(toast->hwnd, WDA_MONITOR);
+        used = L"黑块";
+    }
+    if (!ok) {
+        /* 某些远程会话下 MONITOR 被拒，再退回排除捕获 */
+        ok = SetWindowDisplayAffinity(toast->hwnd, WDA_EXCLUDEFROMCAPTURE);
+        used = L"排除捕获(回退)";
     }
 
-    static int s_logged = 0;
-    if (s_logged != (ok ? 1 : -1)) {
-        s_logged = ok ? 1 : -1;
-        if (ok) {
-            log_info(L"防截屏已生效: %ls (build=%d, remote=%d)",
-                     (win11 && !remote) ? L"排除捕获" : L"黑块", s_os_build, remote ? 1 : 0);
+    ++toast->aff_tries;
+    if (ok) {
+        toast->aff_ok = true;
+        static bool s_ok_logged = false;
+        if (!s_ok_logged) {
+            s_ok_logged = true;
+            log_info(L"防截屏已生效: %ls (build=%d, remote=%d, 尝试=%d)",
+                     used, build, remote ? 1 : 0, toast->aff_tries);
         }
-        else {
-            log_error(L"SetWindowDisplayAffinity 失败 (err=%lu)", GetLastError());
-        }
+    }
+    else if (toast->aff_tries == 40) {
+        log_error(L"防截屏设置失败 (build=%d, remote=%d, err=%lu)，后续继续重试",
+                  build, remote ? 1 : 0, GetLastError());
     }
 }
 
@@ -479,8 +531,14 @@ static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wc
     toast->card = card;
     toast->protect_capture = protect_capture;
     toast->persistent = persistent;
-    toast_apply_capture_affinity(toast);
-    toast_calc_positions(config, &toast->final_x, &toast->top_y, &toast->off_x);
+    toast->aff_ok = false;
+    toast->aff_tries = 0;
+    /* 尺寸来自卡片（已按缩放配置渲染），窗口随之调整 */
+    toast_card_size(card, &toast->win_w, &toast->win_h, &toast->card_w, &toast->card_h);
+    SetWindowPos(toast->hwnd, NULL, 0, 0, toast->win_w, toast->win_h,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    toast_apply_region(toast);
+    toast_calc_positions(toast, config, &toast->final_x, &toast->top_y, &toast->off_x);
     toast->start_x = toast->off_x;
     toast->y = toast->top_y;
     toast->start_y = toast->y;
@@ -503,10 +561,13 @@ static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wc
     toast_reflow();
     toast_present_frame(toast, toast->start_x, toast->start_alpha, false);
     ShowWindow(toast->hwnd, SW_SHOWNOACTIVATE);
+    /* 必须在窗口显示之后再设置，否则 Win10 上会以 ERROR_NOT_ENOUGH_MEMORY(8) 失败 */
+    toast_apply_capture_affinity(toast);
     SetTimer(toast->hwnd, TOAST_TIMER_SLIDE, TOAST_ANIM_TICK, NULL);
-    log_info(L"弹窗显示: %ls | %ls (防截屏=%d, 常驻=%d)",
+    log_info(L"弹窗显示: %ls | %ls (防截屏=%d, 常驻=%d, 尺寸=%dx%d)",
              title ? title : L"", body ? body : L"",
-             protect_capture ? 1 : 0, persistent ? 1 : 0);
+             protect_capture ? 1 : 0, persistent ? 1 : 0,
+             toast->card_w, toast->card_h);
     return toast;
 }
 
@@ -540,17 +601,20 @@ void send_toast_notification(const wchar_t* title, const wchar_t* text) {
     toast_show(&g_config, title, text, true, false);
 }
 
-/* 正文优先使用配置的正文（设置面板里的「正文」）；留空时退回当前时间 */
+/* 正文 = 当前时间 + 配置正文（时间为 HH:mm:ss，放最前避免被省略号截掉）；
+   配置正文留空时只显示时间。 */
 static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* body) {
+    SYSTEMTIME now;
+    wchar_t ts[16];
     wchar_t line[256];
+    GetLocalTime(&now);
+    swprintf_s(ts, _countof(ts), L"%02d:%02d:%02d",
+               now.wHour, now.wMinute, now.wSecond);
     if (body && body[0] != L'\0') {
-        wcscpy_s(line, _countof(line), body);
+        swprintf_s(line, _countof(line), L"%ls · %ls", ts, body);
     }
     else {
-        SYSTEMTIME now;
-        GetLocalTime(&now);
-        swprintf_s(line, _countof(line), L"%02d:%02d:%02d",
-                   now.wHour, now.wMinute, now.wSecond);
+        wcscpy_s(line, _countof(line), ts);
     }
     toast_show(config, title, line, true, false);
 }
@@ -564,10 +628,39 @@ void notice_preview_position(const AppConfig* config, bool enable) {
         if (!config) return;
         if (!s_preview_toast || s_preview_toast->state == 0 || s_preview_toast->state == 3) {
             s_preview_toast = toast_show(config, L"弹窗位置预览", L"调整位置后保存即可记住", true, true);
+            return;
         }
-        else {
-            toast_apply_layout(config);
+
+        Toast* t = s_preview_toast;
+        int want_w = 0, want_h = 0;
+        toast_expected_size(config, &want_w, &want_h);
+        if (want_w != t->card_w || want_h != t->card_h) {
+            /* 尺寸变了：换一张新卡片并原地放大缩小，不重新播放入场动画 */
+            ToastCard* card = toast_prepare_card(config, L"弹窗位置预览", L"调整位置后保存即可记住");
+            if (card) {
+                toast_release_card(t->card);
+                t->card = card;
+                toast_card_size(card, &t->win_w, &t->win_h, &t->card_w, &t->card_h);
+                SetWindowPos(t->hwnd, NULL, 0, 0, t->win_w, t->win_h,
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                toast_apply_region(t);
+                if (t->state == 1) {
+                    KillTimer(t->hwnd, TOAST_TIMER_SLIDE);
+                    t->state = 2;
+                    t->alpha = 255;
+                }
+            }
         }
+        toast_calc_positions(t, config, &t->final_x, &t->top_y, &t->off_x);
+        t->x = t->final_x;
+        t->y = t->top_y;
+        t->start_x = t->x;
+        t->start_y = t->y;
+        t->target_y = t->y;
+        t->moving = false;
+        if (t->hwnd) KillTimer(t->hwnd, TOAST_TIMER_MOVE);
+        toast_reflow();
+        toast_present_frame(t, t->x, t->alpha ? t->alpha : 255, false);
         return;
     }
     if (s_preview_toast) {
@@ -614,7 +707,9 @@ static void show_tray_menu(void) {
 
     switch (cmd) {
     case IDM_SETTINGS:
+        log_info(L"打开设置面板");
         config_panel_show(instacne, &g_config);
+        log_info(L"设置面板已关闭");
         notice_render();
 
         /* 刷新托盘提示文字 */
@@ -649,6 +744,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         /* status_log（倒计时等附加日志）已不再渲染，直接忽略 */
         if (incoming_state != status_log) {
             current_ui_state = incoming_state;
+            log_info(L"状态切换: %d", current_ui_state);
 
             if (current_ui_state == status_start) {
                 toast_show_event(&g_config, g_config.start_title, g_config.start_body);
@@ -676,6 +772,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_DESTROY: {
+        log_info(L"主窗口销毁，程序退出");
         toast_cleanup();
         NOTIFYICONDATA nid = { 0 };
         nid.cbSize = sizeof(NOTIFYICONDATA);
@@ -707,6 +804,11 @@ bool notice_window_init() {
         log_error(L"GDI+ 初始化失败，OSD/弹窗无法渲染");
         return false;
     }
+    /* Win10 分层窗口无法设置防截屏亲和性（SetWindowDisplayAffinity 返回 err=8），改用普通窗口 */
+    s_layered = os_build_number() >= 22000;
+    log_info(L"弹窗渲染模式: %ls (build=%d)",
+             s_layered ? L"分层窗口(逐像素透明+阴影)" : L"普通窗口(Win10 防截屏兼容，无阴影)",
+             os_build_number());
 
     instacne = GetModuleHandle(NULL);
     WNDCLASSW window_class = { 0 };
