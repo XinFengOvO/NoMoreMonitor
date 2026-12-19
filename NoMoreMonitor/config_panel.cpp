@@ -2,6 +2,7 @@
 #include "img_loader.h"
 #include "preview_window.h"
 #include "notice.h"
+#include "logger.h"
 #include <commdlg.h>
 #include <commctrl.h>
 #include <windowsx.h>
@@ -841,6 +842,10 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     pd->work.advanced_mode = pd->advanced;   /* 记住专业模式开关 */
                     if (config_save(&pd->work, NULL)) {
                         *(pd->target) = pd->work;
+                        log_info(L"设置已保存: 时长=%dms 位置=(%d%%,%d%%) 暂停=%ds 自启=%d",
+                                 pd->work.toast_duration_ms, pd->work.toast_pos_x,
+                                 pd->work.toast_pos_y, pd->work.pause_seconds,
+                                 pd->work.auto_start ? 1 : 0);
                         /* 控制台颜色/标题/显隐立即生效，无需重启 */
                         config_apply_console();
                         /* 同步开机自启启动项：勾选写入当前 EXE 路径，取消则删除 */
@@ -858,6 +863,7 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     }
                     else {
                         SetForegroundWindow(hwnd);
+                        log_error(L"设置保存失败：无法写入配置文件");
                         MessageBoxW(hwnd, L"保存失败：无法写入配置文件。请确认程序目录可写。", L"NoMoreMonitor",
                                     MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
                     }

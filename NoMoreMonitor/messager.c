@@ -1,6 +1,7 @@
 #include "messager.h"
 #include "notice.h"
 #include "config.h"
+#include "logger.h"
 #include "spy_data.h"
 
 HANDLE event;
@@ -64,6 +65,7 @@ DWORD WINAPI lililth_thread_proc(LPVOID lpParameter) {
         case status_error:
             con_printf(L"[!]Log from Dll:%s Err code:%d\n",
                 curr_pack.log_buffer, curr_pack.pot_error);
+            log_error(L"DLL 报错: %ls (code=%d)", curr_pack.log_buffer, curr_pack.pot_error);
             break;
         case status_waiting:
             g_spy_recording = false;
@@ -91,6 +93,7 @@ DWORD WINAPI lililth_thread_proc(LPVOID lpParameter) {
             break;
         case status_info:
             con_printf(L"[*]Info:%s\n", curr_pack.log_buffer);
+            log_info(L"DLL 信息: %ls", curr_pack.log_buffer);
             break;
         default:
             break;

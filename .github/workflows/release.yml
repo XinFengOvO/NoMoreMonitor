@@ -60,7 +60,7 @@ jobs:
           CFLAGS="-O2 -Wall -include wchar.h -DWIN32 -DNDEBUG -DSTRICT -DUNICODE -D_UNICODE"
           DFLAGS="$CFLAGS -D_WINDOWS -D_USRDLL -DNOMOREMONITORDLL_EXPORTS"
 
-          for f in main.c notice.c messager.c config.c injector.c spy_data.c preview_window.c img_loader.c stbi_imp.c stbir_imp.c; do
+          for f in main.c notice.c messager.c config.c logger.c injector.c spy_data.c preview_window.c img_loader.c stbi_imp.c stbir_imp.c; do
             gcc -c "NoMoreMonitor/$f" -o "obj/${f%.c}.o" $CFLAGS
           done
           for f in analysis.cpp osd_render.cpp config_panel.cpp; do

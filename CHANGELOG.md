@@ -4,6 +4,21 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v1.7] - 2026-12-19
+
+### 新增
+
+* **运行日志系统**：新增 `logger.c/h`，写入 `NoMoreMonitor\NoMoreMonitor.log`（UTF-8 + 毫秒时间戳，超 1MB 轮转为 `.old`）。覆盖启动参数、提权状态、自启同步、目标进程、DLL 注入与错误上报、弹窗渲染失败、防截屏策略、设置保存与退出原因。
+* **弹窗正文**：桌面弹窗现在使用配置中的 `start_body` / `watching_body` / `stop_body`，留空才退回 `HH:mm:ss`；「预览通知」也显示开始正文。
+
+### 调整
+
+* 弹窗尺寸按 1080p 基准放大：卡片 327×70 → **360×78**，标题 17 → 19 px、正文 14 → 15 px，图标 26 → 30 px，圆角与关闭按钮同步放大。
+
+### 修复
+
+* **Windows 10 防截屏失效**：原实现优先用 `WDA_EXCLUDEFROMCAPTURE`，在 Win10 的远控/镜像捕获中仍能看到弹窗。现按系统版本分流——Win11 用排除捕获，**Win10 与远程会话统一用 `WDA_MONITOR`**（捕获中呈黑块），并写入日志便于确认。
+
 ## [v1.6] - 2026-12-12
 
 ### 新增

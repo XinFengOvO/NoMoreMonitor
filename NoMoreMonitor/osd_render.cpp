@@ -304,8 +304,8 @@ static void draw_warning_icon(Graphics* g, REAL cx, REAL cy) {
     g->FillEllipse(&dot, cx - 1.3f, cy + 4.0f, 2.6f, 2.6f);
 }
 
-static const Rect toast_close_rect(TOAST_PAD_L + TOAST_W - 25 - 14,
-                                   TOAST_PAD_T + TOAST_H / 2 - 14, 28, 28);
+static const Rect toast_close_rect(TOAST_PAD_L + TOAST_W - 30 - 14,
+                                   TOAST_PAD_T + TOAST_H / 2 - 15, 30, 30);
 
 bool toast_hit_close(int cx, int cy) {
     return toast_close_rect.Contains(cx, cy);
@@ -332,7 +332,7 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     const REAL py = (REAL)TOAST_PAD_T;
     const REAL pw = (REAL)TOAST_W;
     const REAL ph = (REAL)TOAST_H;
-    const REAL rad = 9.0f;   /* 真实圆角半径 9px（对应参考图 140px 高下的 18px 直径） */
+    const REAL rad = 10.0f;   /* 真实圆角半径 10px（按 1080p 视觉比例） */
 
     const COLORREF bg     = cfg->toast_bg_color;
     const COLORREF border = cfg->toast_accent_color;
@@ -378,9 +378,9 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     Color bodyCol  = light_bg ? Color(255, 87, 70, 34) : Color(255, 236, 228, 205);
     Color closeCol = light_bg ? Color(255, 63, 47, 12) : Color(255, 255, 255, 247);
 
-    /* 4. 左侧图标槽位：垂直居中（参考图左内边距 20px，图标 26px） */
-    const REAL side = 26.0f;
-    REAL ix = px + 18.0f;
+    /* 4. 左侧图标槽位：垂直居中（左内边距 20px，图标 30px） */
+    const REAL side = 30.0f;
+    REAL ix = px + 20.0f;
     REAL iy = py + (ph - side) * 0.5f;
     bool img_ok = draw_toast_image(&g, cfg->toast_image, ix, iy, side);
     if (!img_ok) draw_warning_icon(&g, ix + side * 0.5f, iy + side * 0.5f);
@@ -390,14 +390,14 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     FontFamily ffFallback(L"Microsoft YaHei");
     const FontFamily* useFF = ff.IsAvailable() ? &ff : &ffFallback;
 
-    const REAL tx = ix + side + 9.0f;
+    const REAL tx = ix + side + 10.0f;
     const REAL text_max_w = toast_close_rect.X - tx - 2.0f;
 
     bool has_title = (title && title[0] != L'\0');
     bool has_body  = (body && body[0] != L'\0');
 
-    Font fTitle(useFF, 17.0f, FontStyleBold, UnitPixel);
-    Font fBody(useFF, 14.0f, FontStyleRegular, UnitPixel);
+    Font fTitle(useFF, 19.0f, FontStyleBold, UnitPixel);
+    Font fBody(useFF, 15.0f, FontStyleRegular, UnitPixel);
 
     StringFormat fmtLine;
     fmtLine.SetAlignment(StringAlignmentNear);
@@ -410,19 +410,19 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     if (has_title) g.MeasureString(title, -1, &fTitle, RectF(0, 0, text_max_w, 40.0f), &fmtLine, &bTitle);
     if (has_body)  g.MeasureString(body,  -1, &fBody,  RectF(0, 0, text_max_w, 40.0f), &fmtLine, &bBody);
 
-    const REAL gap = (has_title && has_body) ? 3.0f : 0.0f;
-    const REAL total_h = (has_title ? 24.0f : 0.0f) + gap + (has_body ? 20.0f : 0.0f);
+    const REAL gap = (has_title && has_body) ? 4.0f : 0.0f;
+    const REAL total_h = (has_title ? 26.0f : 0.0f) + gap + (has_body ? 22.0f : 0.0f);
     REAL cur_y = (REAL)(int)(py + (ph - total_h) * 0.5f - 1.0f);
 
     if (has_title) {
         SolidBrush b(titleCol);
-        RectF layout(tx, cur_y, text_max_w, 26.0f);
+        RectF layout(tx, cur_y, text_max_w, 28.0f);
         g.DrawString(title, -1, &fTitle, layout, &fmtLine, &b);
-        cur_y += 24.0f + gap;
+        cur_y += 26.0f + gap;
     }
     if (has_body) {
         SolidBrush b(bodyCol);
-        RectF layout(tx, cur_y, text_max_w, 20.0f);
+        RectF layout(tx, cur_y, text_max_w, 22.0f);
         g.DrawString(body, -1, &fBody, layout, &fmtLine, &b);
     }
 
@@ -434,8 +434,8 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
             SolidBrush hoverBg(light_bg ? Color(28, 133, 100, 4) : Color(36, 255, 255, 255));
             g.FillEllipse(&hoverBg, toast_close_rect);
         }
-        REAL arm = 4.5f;   /* × 总宽高 9px，等比对应参考图 140px 高下的 17px */
-        Pen xPen(closeCol, 1.8f);
+        REAL arm = 5.2f;   /* × 总宽高约 10px */
+        Pen xPen(closeCol, 2.0f);
         xPen.SetStartCap(LineCapRound);
         xPen.SetEndCap(LineCapRound);
         g.DrawLine(&xPen, cx_btn - arm, cy_btn - arm, cx_btn + arm, cy_btn + arm);

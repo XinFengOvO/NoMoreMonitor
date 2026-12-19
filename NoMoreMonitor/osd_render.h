@@ -20,9 +20,9 @@ void osd_render(HWND hwnd, int state, const AppConfig* cfg);
 
 /* ================= 桌面 Toast 弹窗（右上角置顶，分层窗口逐像素 alpha） ================= */
 
-/* 卡片本体尺寸，不含阴影留白。 */
-#define TOAST_W           327
-#define TOAST_H           70
+/* 卡片本体尺寸，不含阴影留白。按 1080p 基准放大，保证 100% 缩放下文字易读。 */
+#define TOAST_W           360
+#define TOAST_H           78
 /* 阴影画布四周留白（左/上/右/下），防止圆角底部柔和投影被窗口边界硬截断 */
 #define TOAST_PAD_L       10
 #define TOAST_PAD_T       6

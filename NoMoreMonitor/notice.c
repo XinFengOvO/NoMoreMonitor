@@ -4,6 +4,7 @@
 #include "osd_render.h"
 #include "config_panel.h"
 #include "analysis.h"
+#include "logger.h"
 #include <shlobj.h>
 #include "resource.h"
 
@@ -373,16 +374,51 @@ static bool toast_ensure_window(Toast* toast) {
     return toast->hwnd != NULL;
 }
 
-/* 按窗口设置是否排除在截屏/录屏之外（分层窗口同样支持） */
+/* 按窗口设置是否排除在截屏/录屏之外。
+   WDA_EXCLUDEFROMCAPTURE 在 Win10 的镜像/远程捕获里经常失效（远程端仍能看到内容），
+   因此 Win10 一律用 WDA_MONITOR（捕获中呈黑块），Win11 才用排除捕获；远程会话同样用黑块。 */
 static void toast_apply_capture_affinity(Toast* toast) {
     if (!toast->hwnd) return;
     if (!toast->protect_capture) {
         SetWindowDisplayAffinity(toast->hwnd, WDA_NONE);
         return;
     }
-    if (!SetWindowDisplayAffinity(toast->hwnd, WDA_EXCLUDEFROMCAPTURE)) {
-        /* Win10 2004 之前的系统只支持在截屏中显示为黑块 */
-        SetWindowDisplayAffinity(toast->hwnd, WDA_MONITOR);
+
+    static int s_os_build = -1;
+    if (s_os_build < 0) {
+        s_os_build = 0;
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll) {
+            typedef LONG (WINAPI* RtlGetVersionFn)(OSVERSIONINFOW*);
+            RtlGetVersionFn fn = (RtlGetVersionFn)GetProcAddress(ntdll, "RtlGetVersion");
+            OSVERSIONINFOW vi = { 0 };
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (fn && fn(&vi) == 0) s_os_build = (int)vi.dwBuildNumber;
+        }
+    }
+
+    bool remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
+    bool win11 = s_os_build >= 22000;
+    BOOL ok = FALSE;
+
+    if (win11 && !remote) {
+        ok = SetWindowDisplayAffinity(toast->hwnd, WDA_EXCLUDEFROMCAPTURE);
+    }
+    if (!ok) {
+        /* Win10 / 远程会话：黑块，任何捕获方式都拿不到内容 */
+        ok = SetWindowDisplayAffinity(toast->hwnd, WDA_MONITOR);
+    }
+
+    static int s_logged = 0;
+    if (s_logged != (ok ? 1 : -1)) {
+        s_logged = ok ? 1 : -1;
+        if (ok) {
+            log_info(L"防截屏已生效: %ls (build=%d, remote=%d)",
+                     (win11 && !remote) ? L"排除捕获" : L"黑块", s_os_build, remote ? 1 : 0);
+        }
+        else {
+            log_error(L"SetWindowDisplayAffinity 失败 (err=%lu)", GetLastError());
+        }
     }
 }
 
@@ -408,7 +444,10 @@ static Toast* toast_oldest_visible(void) {
 static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wchar_t* body,
                          bool protect_capture, bool persistent) {
     ToastCard* card = toast_prepare_card(config, title ? title : L"", body ? body : L"");
-    if (!card) return NULL;
+    if (!card) {
+        log_error(L"弹窗卡片渲染失败（标题: %ls）", title ? title : L"");
+        return NULL;
+    }
 
     /* 选槽：优先空闲槽位；没有空闲槽时回收最早的一个（通常是刚收回完的） */
     Toast* toast = NULL;
@@ -425,6 +464,7 @@ static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wc
         }
     }
     if (!toast_ensure_window(toast)) {
+        log_error(L"弹窗窗口创建失败 (err=%lu)", GetLastError());
         toast_release_card(card);
         return NULL;
     }
@@ -464,6 +504,9 @@ static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wc
     toast_present_frame(toast, toast->start_x, toast->start_alpha, false);
     ShowWindow(toast->hwnd, SW_SHOWNOACTIVATE);
     SetTimer(toast->hwnd, TOAST_TIMER_SLIDE, TOAST_ANIM_TICK, NULL);
+    log_info(L"弹窗显示: %ls | %ls (防截屏=%d, 常驻=%d)",
+             title ? title : L"", body ? body : L"",
+             protect_capture ? 1 : 0, persistent ? 1 : 0);
     return toast;
 }
 
@@ -497,14 +540,19 @@ void send_toast_notification(const wchar_t* title, const wchar_t* text) {
     toast_show(&g_config, title, text, true, false);
 }
 
-static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* source) {
-    SYSTEMTIME now;
-    wchar_t body[96];
-    GetLocalTime(&now);
-    (void)source;
-    swprintf_s(body, _countof(body), L"%02d:%02d:%02d",
-               now.wHour, now.wMinute, now.wSecond);
-    toast_show(config, title, body, true, false);
+/* 正文优先使用配置的正文（设置面板里的「正文」）；留空时退回当前时间 */
+static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* body) {
+    wchar_t line[256];
+    if (body && body[0] != L'\0') {
+        wcscpy_s(line, _countof(line), body);
+    }
+    else {
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        swprintf_s(line, _countof(line), L"%02d:%02d:%02d",
+                   now.wHour, now.wMinute, now.wSecond);
+    }
+    toast_show(config, title, line, true, false);
 }
 
 static Toast* s_preview_toast = NULL;
@@ -531,7 +579,9 @@ void notice_preview_position(const AppConfig* config, bool enable) {
 }
 
 void notice_preview_toast(const AppConfig* config) {
-    toast_show_event(config, L"测试弹窗", L"设置预览");
+    /* 预览用配置里的「开始正文」，没填则显示当前时间 */
+    toast_show_event(config, config && config->start_title[0] ? config->start_title : L"测试弹窗",
+                     config ? config->start_body : L"");
 }
 
 void notice_preview_capture_test(const AppConfig* config) {
@@ -601,13 +651,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             current_ui_state = incoming_state;
 
             if (current_ui_state == status_start) {
-                toast_show_event(&g_config, g_config.start_title, L"未知");
+                toast_show_event(&g_config, g_config.start_title, g_config.start_body);
             }
             else if (current_ui_state == status_watching) {
-                toast_show_event(&g_config, g_config.watching_title, L"未知");
+                toast_show_event(&g_config, g_config.watching_title, g_config.watching_body);
             }
             else if (current_ui_state == status_stop) {
-                toast_show_event(&g_config, g_config.stop_title, L"未知");
+                toast_show_event(&g_config, g_config.stop_title, g_config.stop_body);
             }
         }
 
@@ -654,6 +704,7 @@ bool notice_window_init() {
 
     if (!osd_init()) {
         con_printf(L"[!]can't init GDI+ (OSD renderer)\n");
+        log_error(L"GDI+ 初始化失败，OSD/弹窗无法渲染");
         return false;
     }
 
@@ -674,6 +725,7 @@ bool notice_window_init() {
 
     if (hwnd == NULL) {
         con_printf(L"[!]can't create a window which are used to notice user\n");
+        log_error(L"主通知窗口创建失败 (err=%lu)", GetLastError());
         return false;
     }
 
@@ -703,6 +755,7 @@ bool notice_window_init() {
 
     if (!Shell_NotifyIcon(NIM_ADD, &nid)) {
         con_printf(L"[!]Shell_NotifyIcon NIM_ADD failed: %lu\n", GetLastError());
+        log_error(L"托盘图标添加失败 (err=%lu)", GetLastError());
         return false;
     }
 

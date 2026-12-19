@@ -7,6 +7,7 @@
 #include "injector.h"
 #include "resource.h"
 #include "config.h"
+#include "logger.h"
 #include "osd_render.h"
 #include <tchar.h>
 #include <shlobj.h>
@@ -81,6 +82,7 @@ BOOL WINAPI console_ctrl_handler(DWORD signal) {
     case CTRL_CLOSE_EVENT:   
     case CTRL_LOGOFF_EVENT:
     case CTRL_SHUTDOWN_EVENT:
+        log_info(L"收到控制台退出信号 (%lu)，清理并退出", signal);
         notice_cleanup_tray();
         messager_uninit();
         osd_shutdown();
@@ -140,8 +142,24 @@ int main() {
             config_save(&g_config, NULL);
         }
     }
+    /* 日志系统：写入数据目录 NoMoreMonitor.log，便于排查运行问题 */
+    {
+        wchar_t log_dir[MAX_PATH] = { 0 };
+        config_get_data_dir(log_dir, MAX_PATH, NULL);
+        config_ensure_data_dir(NULL);
+        log_init(log_dir);
+    }
+    log_info(L"==== NoMoreMonitor 启动 ====");
+    log_info(L"配置文件: %ls", g_config.data_dir[0] ? g_config.data_dir : L"(默认目录)");
+    log_info(L"参数: pause=%dms 时长=%dms 位置=(%d%%,%d%%) 图片=%d 缩放=%d%% 控制台=%d",
+             g_config.pause_seconds, g_config.toast_duration_ms,
+             g_config.toast_pos_x, g_config.toast_pos_y,
+             g_config.show_image ? 1 : 0, g_config.image_scale,
+             g_config.show_console ? 1 : 0);
+
     /* 开机自启：每次启动按配置同步当前用户 Run 启动项（程序被移动后路径自动刷新） */
     config_apply_autostart(g_config.auto_start);
+    log_info(L"开机自启同步: %s", g_config.auto_start ? L"已启用" : L"已关闭");
     /* 控制台：标题 + 显示/隐藏 + 颜色（集中到 config_apply_console） */
     config_apply_console();
     if (g_config.show_console) {
@@ -150,10 +168,21 @@ int main() {
 
     /* 诊断：确认当前进程是否真的以管理员（提权）运行 */
     con_printf(L"[*]Process elevated (admin): %s\n", process_is_elevated() ? L"YES" : L"NO");
+    log_info(L"管理员权限: %s", process_is_elevated() ? L"是" : L"否");
 
     con_printf(L"[-]NoMoreMonitor ready\n");
-    if (!messager_init()) { con_printf(L"[!]messager init failed\n"); goto MAIN_FAILED; }
-    if (!notice_window_init()) { con_printf(L"[!]notice init failed\n"); messager_uninit(); goto MAIN_FAILED; }
+    if (!messager_init()) {
+        con_printf(L"[!]messager init failed\n");
+        log_error(L"messager 初始化失败（共享内存/事件创建失败）");
+        goto MAIN_FAILED;
+    }
+    if (!notice_window_init()) {
+        con_printf(L"[!]notice init failed\n");
+        log_error(L"通知窗口初始化失败");
+        messager_uninit();
+        goto MAIN_FAILED;
+    }
+    log_info(L"通知窗口与消息通道就绪");
     /* 启动后立刻弹一次桌面 Toast */
     send_toast_notification(g_config.tray_tip, L"监控已就绪");
     /* 默认隐蔽运行：启动完成后彻底关闭控制台（不再保留日志窗口与 conhost 进程） */
@@ -180,16 +209,19 @@ int main() {
         }
 
         con_printf(L"[*]%s\n", g_config.console_target_appeared);
+        log_info(L"发现目标进程 media_capture.exe (pid=%lu)", pid);
         HANDLE target_process = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
         if (!target_process) {
             /* 目标可能刚退出（竞态），重试而不是退出整个监控 */
             con_printf(L"[!]OpenProcess failed (%lu), retrying...\n", GetLastError());
+            log_warn(L"OpenProcess 失败 (pid=%lu, err=%lu)，稍后重试", pid, GetLastError());
             continue;
         }
         WaitForInputIdle(target_process, 5000);
         wchar_t full_path[MAX_PATH] = { 0 };
         if (GetModuleFileNameW(NULL, full_path, MAX_PATH) == 0) {
             con_printf(L"[!]GetModuleFileNameW failed: %lu\n", GetLastError());
+            log_error(L"GetModuleFileNameW 失败 (err=%lu)", GetLastError());
             CloseHandle(target_process);
             goto MAIN_FAILED;
         }
@@ -201,6 +233,7 @@ int main() {
         }
         else {
             con_printf(L"[!]Invalid execution path\n");
+            log_error(L"程序路径无效: %ls", full_path);
             CloseHandle(target_process);
             goto MAIN_FAILED;
         }
@@ -208,14 +241,17 @@ int main() {
         int eject_retries = 10;
         while (ejector(target_process, L"NoMoreMonitor_Dll.dll") && eject_retries-- > 0) {
             con_printf(L"[*]Found existing DLL in target process, ejecting...\n");
+            log_warn(L"目标进程中已存在旧 DLL，正在卸载 (剩余重试 %d)", eject_retries);
             Sleep(100);
         }
 
         if (!injector(target_process, full_path)) {
             con_printf(L"[!] inject failed\n");
+            log_error(L"注入 DLL 失败: %ls", full_path);
             CloseHandle(target_process);
             continue;
         }
+        log_info(L"DLL 注入成功: %ls", full_path);
 
         con_printf(L"[-]%s\n", g_config.console_running);
         bool process_alive = true;
@@ -224,6 +260,7 @@ int main() {
 
             if (wait_res == WAIT_OBJECT_0) {
                 con_printf(L"[*]%s\n", g_config.console_target_closed);
+                log_info(L"目标进程已退出，返回等待状态");
                 PostMessage(hwnd, WM_IPC_STATE, status_waiting, 0);
                 process_alive = false;
             }
@@ -245,15 +282,19 @@ int main() {
 
 EXIT_CLEANUP:
     con_printf(L"[*]%s\n", g_config.console_mission_completed);
+    log_info(L"程序退出（正常清理）");
     messager_uninit();
     osd_shutdown();
+    log_shutdown();
     /* 无控制台时不能 pause（隐藏模式静默退出，避免挂死/闪窗） */
     if (g_config.show_console) system("pause");
     return 0;
 
 MAIN_FAILED:
+    log_error(L"程序异常退出");
     messager_uninit();
     osd_shutdown();
+    log_shutdown();
     if (g_config.show_console) system("pause");
     return -1;
 }
