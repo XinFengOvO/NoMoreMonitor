@@ -47,6 +47,8 @@ enum {
     IDC_TOAST_POS_Y_LBL,
     IDC_TOAST_SCALE,
     IDC_TOAST_SCALE_LBL,
+    IDC_CHK_ONEWORD,
+    IDC_ONEWORD_API,
 
     IDC_START_IMAGE,
     IDC_START_IMAGE_BROWSE,
@@ -315,6 +317,8 @@ static void write_controls(PanelData* pd) {
     SendDlgItemMessageW(c, IDC_TOAST_POS_X, TBM_SETPOS, TRUE, pd->work.toast_pos_x);
     SendDlgItemMessageW(c, IDC_TOAST_POS_Y, TBM_SETPOS, TRUE, pd->work.toast_pos_y);
     SendDlgItemMessageW(c, IDC_TOAST_SCALE, TBM_SETPOS, TRUE, pd->work.toast_scale);
+    SendDlgItemMessageW(c, IDC_CHK_ONEWORD, BM_SETCHECK, pd->work.oneword_enable ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetDlgItemTextW(c, IDC_ONEWORD_API, pd->work.oneword_api);
     update_pos_labels(pd);
 
     SendDlgItemMessageW(c, IDC_CHK_ADVANCED, BM_SETCHECK, pd->advanced ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -382,6 +386,11 @@ static void read_controls(PanelData* pd) {
     pd->work.toast_scale = (int)SendDlgItemMessageW(c, IDC_TOAST_SCALE, TBM_GETPOS, 0, 0);
     if (pd->work.toast_scale < 70) pd->work.toast_scale = 70;
     if (pd->work.toast_scale > 150) pd->work.toast_scale = 150;
+
+    pd->work.oneword_enable = (SendDlgItemMessageW(c, IDC_CHK_ONEWORD, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    GetDlgItemTextW(c, IDC_ONEWORD_API, pd->work.oneword_api, _countof(pd->work.oneword_api));
+    if (pd->work.oneword_api[0] == L'\0')
+        wcscpy_s(pd->work.oneword_api, _countof(pd->work.oneword_api), L"https://v1.hitokoto.cn/?encode=text");
 
     if (pd->advanced) {
         pd->work.show_image = (SendDlgItemMessageW(c, IDC_CHK_SHOW_IMAGE, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -599,6 +608,11 @@ static void build_content(PanelData* pd) {
     make_button(pd->hContent, IDC_BTN_TEST_CAPTURE, L"防截屏对比", LX + LABEL_W + 130, y, 120, pd->hFont);
     y += 26;
     make_hint(pd->hContent, L"防截屏对比会同时弹出两张：截屏/录屏中只应留下“未开启防截屏”那张。", LX, y, pd->hFont);
+    y += 26;
+    make_check(pd->hContent, IDC_CHK_ONEWORD, L"开启一言副文（用一言 API 返回内容替换弹窗正文）", pd->work.oneword_enable, LX, y, pd->hFont);
+    y += 26;
+    y = add_edit_row(pd, L"一言 API 地址", IDC_ONEWORD_API, L"https://v1.hitokoto.cn/?encode=text", y, 0);
+    make_hint(pd->hContent, L"默认一言纯文本接口，可换成任意返回纯文本的 API；开启后取回内容替换副文，失败回退配置正文。", LX, y, pd->hFont);
     y += 30;
 
     make_group(pd->hContent, L"常用设置 · 启动与捕获", LX, y, pd->hFont);
@@ -860,11 +874,12 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     pd->work.advanced_mode = pd->advanced;   /* 记住专业模式开关 */
                     if (config_save(&pd->work, NULL)) {
                         *(pd->target) = pd->work;
-                        log_info(L"设置已保存: 时长=%dms 位置=(%d%%,%d%%) 尺寸=%d%% 暂停=%ds 自启=%d",
+                        log_info(L"设置已保存: 时长=%dms 位置=(%d%%,%d%%) 尺寸=%d%% 暂停=%ds 自启=%d 一言副文=%d",
                                  pd->work.toast_duration_ms, pd->work.toast_pos_x,
                                  pd->work.toast_pos_y, pd->work.toast_scale,
                                  pd->work.pause_seconds,
-                                 pd->work.auto_start ? 1 : 0);
+                                 pd->work.auto_start ? 1 : 0,
+                                 pd->work.oneword_enable ? 1 : 0);
                         /* 控制台颜色/标题/显隐立即生效，无需重启 */
                         config_apply_console();
                         /* 同步开机自启启动项：勾选写入当前 EXE 路径，取消则删除 */

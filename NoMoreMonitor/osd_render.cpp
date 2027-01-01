@@ -365,13 +365,16 @@ void toast_paint(ToastCard* card, HDC dc, bool close_hover, float remaining) {
 }
 
 /*
- * 按参考图（HugoAura-Enhanced 警告卡片）一比一像素级还原：
- *   - 卡片比例 327×70，圆角半径 9px，边缘 2px 明亮金黄实线（#FFC107）
- *   - 柔和多层环境投影（向下弥散在留白画布内，绝不硬截断，无发光光晕）
+ * 按参考图（HugoAura-Enhanced 警告卡片）风格还原并细化边框：
+ *   - 卡片比例 360×78（1080p 基准），圆角半径 TOAST_RADIUS(12px * 缩放)
+ *   - 边框改为 1.2px 半透主色描边 + 内侧 1px 柔和白色高光，替代原先粗重的 2px 实色金线
+ *   - Win11 分层窗口：柔和多层环境投影（向下弥散在留白画布内，绝不硬截断，无发光光晕）
+ *   - Win10 普通窗口（opaque=true）：不画投影、不透明底色，避免边缘预乘 alpha 发黑
  *   - 水平三栏全部垂直居中：[左侧圆角警告三角 ⚠️] + [深棕粗体标题 / 琥珀正文] + [右侧居中 × 按钮]
  */
 static HBITMAP render_toast_card(const AppConfig* cfg,
-                                const wchar_t* title, const wchar_t* body, bool close_hover) {
+                                const wchar_t* title, const wchar_t* body, bool close_hover,
+                                bool opaque) {
 
     const REAL s = toast_scale_of(cfg);
     const int card_w = (int)((REAL)TOAST_W * s + 0.5f);
@@ -391,13 +394,21 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     const REAL py = (REAL)TOAST_PAD_T;
     const REAL pw = (REAL)card_w;
     const REAL ph = (REAL)card_h;
-    const REAL rad = 10.0f * s;   /* 圆角随缩放同步 */
+    const REAL rad = (REAL)TOAST_RADIUS * s;   /* 圆角随缩放同步，Win10 裁剪区域共用同一半径 */
 
     const COLORREF bg     = cfg->toast_bg_color;
     const COLORREF border = cfg->toast_accent_color;
 
-    /* 1. 多层高斯近似柔和投影（box-shadow: 0 4px 12px rgba(0,0,0,0.15)），完全落在 PAD 留白内 */
-    {
+    int lum = (GetRValue(bg) * 299 + GetGValue(bg) * 587 + GetBValue(bg) * 114) / 1000;
+    bool light_bg = (lum > 128);
+
+    if (opaque) {
+        /* Win10 非分层窗口不画外投影（会被圆角区域裁掉），画布先铺不透明描边色：
+           抗锯齿边缘像素的预乘 alpha 被 BitBlt 丢弃时会变暗，铺底色后边缘干净无黑边 */
+        g.Clear(Color(255, GetRValue(border), GetGValue(border), GetBValue(border)));
+    }
+    else {
+        /* 1. 多层高斯近似柔和投影（box-shadow: 0 4px 12px rgba(0,0,0,0.15)），完全落在 PAD 留白内 */
         static const struct { REAL dy; REAL expand; BYTE a; } layers[] = {
             { 5.5f, 5.0f,  7 },
             { 4.5f, 3.5f, 11 },
@@ -416,24 +427,34 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
         }
     }
 
-    /* 2. 圆角卡片主体：淡暖黄底（#FFF3CD）+ 2px 金黄内缩边框（#FFC107） */
+    /* 2. 圆角卡片主体：底色 + 细腻细边框（1.2px 半透描边 + 1px 内侧高光），取代原先粗重的 2px 实色金线 */
     {
         GraphicsPath* fillPath = make_round_path(px, py, pw, ph, rad);
         SolidBrush fill(Color(255, GetRValue(bg), GetGValue(bg), GetBValue(bg)));
         g.FillPath(&fill, fillPath);
         delete fillPath;
 
-        const REAL bw = 2.0f * s;
-        GraphicsPath* borderPath = make_round_path(px + bw * 0.5f, py + bw * 0.5f,
-                                                   pw - bw, ph - bw, rad - bw * 0.5f);
-        Pen pen(Color(255, GetRValue(border), GetGValue(border), GetBValue(border)), bw);
+        const REAL bw = (1.2f * s < 1.0f) ? 1.0f : 1.2f * s;
+        const REAL inset = bw * 0.5f;   /* 描边外沿正好贴齐卡片边缘 */
+        GraphicsPath* borderPath = make_round_path(px + inset, py + inset,
+                                                   pw - inset * 2.0f, ph - inset * 2.0f,
+                                                   rad - inset);
+        Pen pen(Color(210, GetRValue(border), GetGValue(border), GetBValue(border)), bw);
+        pen.SetLineJoin(LineJoinRound);
         g.DrawPath(&pen, borderPath);
         delete borderPath;
+
+        /* 内侧 1px 高光：浅底用柔白提亮，深底用低透明白，形成细腻的双层边缘 */
+        const REAL hi_inset = inset + bw + 0.35f * s;
+        GraphicsPath* hiPath = make_round_path(px + hi_inset, py + hi_inset,
+                                               pw - hi_inset * 2.0f, ph - hi_inset * 2.0f,
+                                               rad - hi_inset);
+        Pen hiPen(Color(light_bg ? 120 : 34, 255, 255, 255), 1.0f * s);
+        g.DrawPath(&hiPen, hiPath);
+        delete hiPath;
     }
 
     /* 3. 文字与按钮配色：精准还原参考图 #856404（标题）、#9D802C（正文）、#B59C54（关闭 ×） */
-    int lum = (GetRValue(bg) * 299 + GetGValue(bg) * 587 + GetBValue(bg) * 114) / 1000;
-    bool light_bg = (lum > 128);
     Color titleCol = light_bg ? Color(255, 55, 43, 18) : Color(255, 255, 251, 236);
     Color bodyCol  = light_bg ? Color(255, 87, 70, 34) : Color(255, 236, 228, 205);
     Color closeCol = light_bg ? Color(255, 63, 47, 12) : Color(255, 255, 255, 247);
@@ -462,7 +483,6 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     bool has_body  = (body && body[0] != L'\0');
 
     Font fTitle(useFF, 19.0f * s, FontStyleBold, UnitPixel);
-    Font fBody(useFF, 15.0f * s, FontStyleRegular, UnitPixel);
 
     StringFormat fmtLine;
     fmtLine.SetAlignment(StringAlignmentNear);
@@ -470,10 +490,28 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     fmtLine.SetFormatFlags(StringFormatFlagsNoWrap);
     fmtLine.SetTrimming(StringTrimmingEllipsisCharacter);
 
+    /* 副文自适应字号：先按基准 15px 排版，若宽度超出可用区域则逐步缩小字号（最小约 9px 基准），
+       让最多 15 个字（由调用方截断）始终完整显示，不再出现省略号 */
+    REAL body_px = 15.0f * s;
+    REAL body_w = 0.0f;
+    if (has_body) {
+        const REAL min_px = 9.0f * s;
+        for (int i = 0; i < 14; ++i) {
+            Font probe(useFF, body_px, FontStyleRegular, UnitPixel);
+            RectF bb(0, 0, 0, 0);
+            g.MeasureString(body, -1, &probe, RectF(0, 0, 4096.0f, 60.0f * s), &fmtLine, &bb);
+            body_w = bb.Width;
+            if (body_w <= text_max_w || body_px <= min_px) break;
+            body_px *= 0.94f;
+            if (body_px < min_px) body_px = min_px;
+        }
+    }
+    Font fBody(useFF, body_px, FontStyleRegular, UnitPixel);
+
     /* 测量实际行高以实现真正的视觉垂直居中 */
     RectF bTitle(0, 0, 0, 0), bBody(0, 0, 0, 0);
     if (has_title) g.MeasureString(title, -1, &fTitle, RectF(0, 0, text_max_w, 40.0f), &fmtLine, &bTitle);
-    if (has_body)  g.MeasureString(body,  -1, &fBody,  RectF(0, 0, text_max_w, 40.0f), &fmtLine, &bBody);
+    if (has_body)  g.MeasureString(body,  -1, &fBody,  RectF(0, 0, 4096.0f * s, 60.0f * s), &fmtLine, &bBody);
 
     const REAL gap = (has_title && has_body) ? 4.0f * s : 0.0f;
     const REAL total_h = (has_title ? 26.0f * s : 0.0f) + gap + (has_body ? 22.0f * s : 0.0f);
@@ -487,7 +525,14 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     }
     if (has_body) {
         SolidBrush b(bodyCol);
-        RectF layout(tx, cur_y, text_max_w, 22.0f * s);
+        /* 字号缩小后仍在 22px 行高内垂直居中，避免文字上飘 */
+        REAL line_h = 22.0f * s;
+        REAL body_y = cur_y;
+        if (body_px < 15.0f * s && bBody.Height > 0.0f) {
+            REAL off = (line_h - bBody.Height) * 0.5f;
+            if (off > 0.0f) body_y += off;
+        }
+        RectF layout(tx, body_y, text_max_w, line_h);
         g.DrawString(body, -1, &fBody, layout, &fmtLine, &b);
     }
 
@@ -513,12 +558,12 @@ static HBITMAP render_toast_card(const AppConfig* cfg,
     return hbm;
 }
 
-ToastCard* toast_prepare_card(const AppConfig* cfg, const wchar_t* title, const wchar_t* body) {
+ToastCard* toast_prepare_card(const AppConfig* cfg, const wchar_t* title, const wchar_t* body, bool opaque) {
     if (!g_osd_ready || !cfg) return NULL;
     ToastCard* card = (ToastCard*)calloc(1, sizeof(ToastCard));
     if (!card) return NULL;
     for (int i = 0; i < 2; ++i) {
-        card->card_bitmap[i] = render_toast_card(cfg, title, body, i != 0);
+        card->card_bitmap[i] = render_toast_card(cfg, title, body, i != 0, opaque);
         card->card_dc[i] = CreateCompatibleDC(NULL);
         if (!card->card_bitmap[i] || !card->card_dc[i] ||
             !SelectObject(card->card_dc[i], card->card_bitmap[i])) {

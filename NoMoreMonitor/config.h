@@ -43,6 +43,8 @@ typedef struct AppConfig {
     int      toast_pos_x;           /* 弹窗水平位置 0~100（0 最左，100 最右，默认 100） */
     int      toast_pos_y;           /* 弹窗垂直位置 0~100（0 最上，100 最下，默认 0） */
     int      toast_scale;           /* 弹窗缩放百分比 70~150，100=1080p 基准尺寸 */
+    bool     oneword_enable;        /* 一言副文开关：开启后用一言 API 返回内容替换弹窗正文 */
+    wchar_t  oneword_api[512];      /* 一言 API 地址，可自由替换（需返回纯文本或 hitokoto JSON） */
 
     /* ---- 图片路径(空串表示不显示) ---- */
     wchar_t  start_image[MAX_PATH];

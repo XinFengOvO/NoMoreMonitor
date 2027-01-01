@@ -115,6 +115,8 @@ void config_defaults(AppConfig* c) {
     c->toast_pos_x        = 100;     /* 默认贴右上角 */
     c->toast_pos_y        = 0;
     c->toast_scale        = 100;     /* 弹窗尺寸百分比，100=1080p 基准 */
+    c->oneword_enable     = false;   /* 默认关闭：使用配置正文 */
+    wcscpy_s(c->oneword_api, _countof(c->oneword_api), L"https://v1.hitokoto.cn/?encode=text");
 
     c->start_image[0] = L'\0';
     c->watching_image[0] = L'\0';
@@ -274,6 +276,14 @@ static void apply_key(AppConfig* c, const wchar_t* sec, const wchar_t* key, cons
             if (c->toast_scale < 70) c->toast_scale = 70;
             if (c->toast_scale > 150) c->toast_scale = 150;
         }
+        else if (wcscmp(key, L"oneword_enable") == 0) {
+            c->oneword_enable = (wcscmp(val, L"1") == 0 || _wcsicmp(val, L"true") == 0);
+        }
+        else if (wcscmp(key, L"oneword_api") == 0) {
+            /* 留空则沿用默认接口，避免用户误清空后每次请求必败 */
+            if (val && val[0] != L'\0')
+                set_str_field(c->oneword_api, _countof(c->oneword_api), val);
+        }
     }
     else if (wcscmp(sec, L"image") == 0) {
         if (wcscmp(key, L"start_image") == 0) set_str_field(c->start_image, _countof(c->start_image), val);
@@ -388,6 +398,8 @@ bool config_save(const AppConfig* c, HMODULE mod) {
     buf_append(buf, _countof(buf), &pos, L"toast_pos_x=%d\r\n", c->toast_pos_x);
     buf_append(buf, _countof(buf), &pos, L"toast_pos_y=%d\r\n", c->toast_pos_y);
     buf_append(buf, _countof(buf), &pos, L"toast_scale=%d\r\n", c->toast_scale);
+    buf_append(buf, _countof(buf), &pos, L"oneword_enable=%d\r\n", c->oneword_enable ? 1 : 0);
+    buf_append(buf, _countof(buf), &pos, L"oneword_api=%s\r\n", c->oneword_api);
     buf_append(buf, _countof(buf), &pos, L"\r\n");
 
     buf_append(buf, _countof(buf), &pos, L"[image]\r\n");

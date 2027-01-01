@@ -5,6 +5,7 @@
 #include "config_panel.h"
 #include "analysis.h"
 #include "logger.h"
+#include "oneword.h"
 #include <shlobj.h>
 #include "resource.h"
 
@@ -416,11 +417,12 @@ static bool toast_ensure_window(Toast* toast) {
 /* 非分层窗口按圆角卡片裁剪（Win10 路径，替代分层窗口的逐像素圆角/阴影） */
 static void toast_apply_region(Toast* toast) {
     if (!toast->hwnd || s_layered || toast->card_w <= 0) return;
-    int rad = (int)(22.0f * ((float)toast->card_w / (float)TOAST_W) + 0.5f);
+    /* 与卡片绘制共用 TOAST_RADIUS：CreateRoundRectRgn 后两个参数是圆角椭圆直径，即半径的两倍 */
+    int rad = (int)((float)TOAST_RADIUS * ((float)toast->card_w / (float)TOAST_W) + 0.5f);
     if (rad < 8) rad = 8;
     HRGN rgn = CreateRoundRectRgn(TOAST_PAD_L, TOAST_PAD_T,
                                   TOAST_PAD_L + toast->card_w,
-                                  TOAST_PAD_T + toast->card_h, rad, rad);
+                                  TOAST_PAD_T + toast->card_h, rad * 2, rad * 2);
     /* 设置成功后 region 归系统所有，不能再删除 */
     SetWindowRgn(toast->hwnd, rgn, TRUE);
 }
@@ -495,7 +497,7 @@ static Toast* toast_oldest_visible(void) {
 
 static Toast* toast_show(const AppConfig* config, const wchar_t* title, const wchar_t* body,
                          bool protect_capture, bool persistent) {
-    ToastCard* card = toast_prepare_card(config, title ? title : L"", body ? body : L"");
+    ToastCard* card = toast_prepare_card(config, title ? title : L"", body ? body : L"", !s_layered);
     if (!card) {
         log_error(L"弹窗卡片渲染失败（标题: %ls）", title ? title : L"");
         return NULL;
@@ -601,22 +603,95 @@ void send_toast_notification(const wchar_t* title, const wchar_t* text) {
     toast_show(&g_config, title, text, true, false);
 }
 
-/* 正文 = 当前时间 + 配置正文（时间为 HH:mm:ss，放最前避免被省略号截掉）；
-   配置正文留空时只显示时间。 */
-static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* body) {
+/* 副文最多 15 个字（全角按 2 个宽度单位、半角按 1 个，即共 30 单位）；
+   超出时截断并用 … 收尾（含省略号仍不超过 15 字），配合绘制端的自适应字号保证完整显示。 */
+static void toast_clip_body(const wchar_t* src, wchar_t* out, size_t cap) {
+    enum { MAX_UNITS = 30, ELLIPSIS_UNITS = 2 };
+    if (!out || cap == 0) return;
+    out[0] = L'\0';
+    if (!src) return;
+
+    int units = 0;
+    size_t n = 0;
+    const wchar_t* p = src;
+    while (*p && n + 1 < cap) {
+        int u = (*p >= 0x20 && *p <= 0x7E) ? 1 : 2;
+        if (units + u > MAX_UNITS) break;
+        out[n++] = *p;
+        units += u;
+        ++p;
+    }
+    out[n] = L'\0';
+    if (*p != L'\0') {
+        /* 被截断：为省略号腾出一个全角位 */
+        while (n > 0 && units + ELLIPSIS_UNITS > MAX_UNITS) {
+            --n;
+            units -= (out[n] >= 0x20 && out[n] <= 0x7E) ? 1 : 2;
+        }
+        if (n + 1 < cap) {
+            out[n++] = L'…';
+            out[n] = L'\0';
+        }
+    }
+}
+
+/* 正文 = 当前时间 + 正文（时间为 HH:mm:ss，放最前避免被省略号截掉）；
+   正文留空时只显示时间。 */
+static void toast_show_event_now(const AppConfig* config, const wchar_t* title, const wchar_t* body) {
     SYSTEMTIME now;
     wchar_t ts[16];
+    wchar_t clipped[256];
     wchar_t line[256];
     GetLocalTime(&now);
     swprintf_s(ts, _countof(ts), L"%02d:%02d:%02d",
                now.wHour, now.wMinute, now.wSecond);
-    if (body && body[0] != L'\0') {
-        swprintf_s(line, _countof(line), L"%ls · %ls", ts, body);
+    toast_clip_body(body, clipped, _countof(clipped));
+    if (clipped[0] != L'\0') {
+        swprintf_s(line, _countof(line), L"%ls · %ls", ts, clipped);
     }
     else {
         wcscpy_s(line, _countof(line), ts);
     }
     toast_show(config, title, line, true, false);
+}
+
+/* ---- 一言副文：开启开关后异步请求 API，用返回文本替换配置正文；失败回退配置正文 ---- */
+#define WM_TOAST_ONEWORD (WM_APP + 5)
+
+typedef struct OneWordReq {
+    AppConfig cfg;              /* 快照：预览时可能是设置面板里的编辑副本，不能存指针 */
+    wchar_t title[64];
+    wchar_t fallback[256];      /* 请求失败时回退的配置正文 */
+    wchar_t text[256];          /* API 返回文本 */
+    bool ok;
+} OneWordReq;
+
+static DWORD WINAPI oneword_thread_proc(LPVOID param) {
+    OneWordReq* req = (OneWordReq*)param;
+    req->ok = oneword_fetch(req->cfg.oneword_api, req->text, (int)_countof(req->text), 2500);
+    if (!hwnd || !PostMessageW(hwnd, WM_TOAST_ONEWORD, 0, (LPARAM)req)) {
+        free(req);
+    }
+    return 0;
+}
+
+static void toast_show_event(const AppConfig* config, const wchar_t* title, const wchar_t* body) {
+    if (config && config->oneword_enable) {
+        OneWordReq* req = (OneWordReq*)calloc(1, sizeof(OneWordReq));
+        if (req) {
+            req->cfg = *config;
+            wcsncpy_s(req->title, _countof(req->title), title ? title : L"", _TRUNCATE);
+            wcsncpy_s(req->fallback, _countof(req->fallback), body ? body : L"", _TRUNCATE);
+            HANDLE th = CreateThread(NULL, 0, oneword_thread_proc, req, 0, NULL);
+            if (th) {
+                CloseHandle(th);
+                return;
+            }
+            free(req);
+        }
+        /* 线程创建失败：直接退回配置正文 */
+    }
+    toast_show_event_now(config, title, body);
 }
 
 static Toast* s_preview_toast = NULL;
@@ -636,7 +711,7 @@ void notice_preview_position(const AppConfig* config, bool enable) {
         toast_expected_size(config, &want_w, &want_h);
         if (want_w != t->card_w || want_h != t->card_h) {
             /* 尺寸变了：换一张新卡片并原地放大缩小，不重新播放入场动画 */
-            ToastCard* card = toast_prepare_card(config, L"弹窗位置预览", L"调整位置后保存即可记住");
+            ToastCard* card = toast_prepare_card(config, L"弹窗位置预览", L"调整位置后保存即可记住", !s_layered);
             if (card) {
                 toast_release_card(t->card);
                 t->card = card;
@@ -758,6 +833,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         notice_render();
+        return 0;
+    }
+
+    case WM_TOAST_ONEWORD: {
+        OneWordReq* req = (OneWordReq*)lParam;
+        if (req) {
+            const wchar_t* body = (req->ok && req->text[0]) ? req->text : req->fallback;
+            toast_show_event_now(&req->cfg, req->title, body);
+            free(req);
+        }
         return 0;
     }
 

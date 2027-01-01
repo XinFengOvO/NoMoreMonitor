@@ -33,11 +33,14 @@ void osd_render(HWND hwnd, int state, const AppConfig* cfg);
 #define TOAST_WIN_H       (TOAST_H + TOAST_PAD_T + TOAST_PAD_B)
 /* 弹窗卡片边缘与屏幕右/上边缘的视觉间距（还原参考图 20px） */
 #define TOAST_EDGE_MARGIN 20
+/* 卡片圆角半径（100% 缩放基准像素，随缩放同步）；Win10 圆角裁剪区域与绘制共用该值，避免半径不一致削到边框 */
+#define TOAST_RADIUS      12
 
 typedef struct ToastCard ToastCard;
 
-/* 创建含普通和悬停状态的卡片，失败返回 NULL。调用方负责释放。 */
-ToastCard* toast_prepare_card(const AppConfig* cfg, const wchar_t* title, const wchar_t* body);
+/* 创建含普通和悬停状态的卡片，失败返回 NULL。调用方负责释放。
+   opaque=true 用于 Win10 非分层窗口：不画外投影、画布铺不透明底色，避免抗锯齿边缘发黑。 */
+ToastCard* toast_prepare_card(const AppConfig* cfg, const wchar_t* title, const wchar_t* body, bool opaque);
 void toast_release_card(ToastCard* card);
 /* remaining 为剩余时长比例（0~1），一次提交进度、位置和整窗透明度。 */
 void toast_present(ToastCard* card, HWND hwnd, int x, int y, unsigned char alpha, bool close_hover, float remaining);
